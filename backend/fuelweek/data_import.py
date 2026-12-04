@@ -1,0 +1,250 @@
+"""Download and import FSANZ data: AFCD nutrients (required) and AUSNUT 2023 measures (optional).
+
+    python -m fuelweek.data_import fetch     # downloads the Excel files into data/raw/
+    python -m fuelweek.data_import load      # parses them into the database
+
+The parser finds the header row by the "Public Food Key" column (AFCD) and matches
+nutrient columns by name, so small layout changes between FSANZ releases don't break it.
+"""
+from __future__ import annotations
+
+import os
+import re
+import sys
+from urllib.parse import urljoin
+
+import httpx
+from openpyxl import load_workbook
+from sqlalchemy import delete, select
+
+from .db import ROOT, Food, IngredientMap, Measure, session_factory
+from .ingredients import INGREDIENTS, resolve_ingredient
+
+RAW = os.path.join(ROOT, "data", "raw")
+AFCD_PAGE = "https://www.foodstandards.gov.au/science-data/food-nutrient-databases/afcd"
+AUSNUT_PAGE = "https://www.foodstandards.gov.au/science-data/food-nutrient-databases/ausnut"
+UA = {"User-Agent": "Fuelweek/0.1 (food data import)"}
+
+
+# ---------------------------------------------------------------- fetch
+def _links(client: httpx.Client, url: str) -> list[str]:
+    html = client.get(url).text
+    return [urljoin(url, h) for h in re.findall(r'href="([^"]+)"', html)]
+
+
+def find_excel_links(client: httpx.Client, start: str, must: str) -> list[str]:
+    """Excel files linked from the start page or from its 'download' sub-pages."""
+    found, seen = [], set()
+    queue = [start]
+    for depth in range(2):
+        nxt = []
+        for page in queue:
+            if page in seen:
+                continue
+            seen.add(page)
+            try:
+                links = _links(client, page)
+            except httpx.HTTPError:
+                continue
+            for link in links:
+                low = link.lower()
+                if low.split("?")[0].endswith((".xlsx", ".xls")):
+                    found.append(link)
+                elif must in low and ("download" in low or "excel" in low or "file" in low):
+                    nxt.append(link)
+        queue = nxt
+    return list(dict.fromkeys(found))
+
+
+def fetch(dest: str = RAW) -> list[str]:
+    os.makedirs(dest, exist_ok=True)
+    saved = []
+    with httpx.Client(headers=UA, follow_redirects=True, timeout=60) as client:
+        for start, must in ((AFCD_PAGE, "afcd"), (AUSNUT_PAGE, "ausnut")):
+            for link in find_excel_links(client, start, must):
+                name = re.sub(r"[^A-Za-z0-9._ -]", "_", httpx.URL(link).path.split("/")[-1])
+                name = name.replace("%20", " ")
+                path = os.path.join(dest, name)
+                r = client.get(link)
+                r.raise_for_status()
+                with open(path, "wb") as fh:
+                    fh.write(r.content)
+                saved.append(path)
+                print(f"saved {path} ({len(r.content)//1024} KB)")
+    if not saved:
+        raise SystemExit("No Excel files found on the FSANZ pages; the page layout may have changed.")
+    return saved
+
+
+# ---------------------------------------------------------------- parse AFCD
+def _norm(s) -> str:
+    return re.sub(r"\s+", " ", str(s or "")).strip().lower()
+
+
+# Ordered: first matching pattern for each field wins.
+NUTRIENT_COLUMNS = {
+    "energy_kj": [r"^energy with dietary fibre, equated.*\(kj\)", r"^energy, with dietary fibre.*\(kj\)",
+                  r"^energy.*\(kj\)"],
+    "protein_g": [r"^protein\b.*\(g\)"],
+    "fat_g": [r"^fat,? total.*\(g\)", r"^total fat.*\(g\)"],
+    "sat_fat_g": [r"^total saturated fatty acids.*\(g\)", r"^saturated fat.*\(g\)"],
+    "carb_g": [r"^available carbohydrate, with sugar alcohols.*\(g\)", r"^available carbohydrate.*\(g\)"],
+    "sugars_g": [r"^total sugars.*\(g\)"],
+    "fibre_g": [r"^total dietary fibre.*\(g\)", r"^dietary fibre.*\(g\)"],
+    "sodium_mg": [r"^sodium.*\(mg\)"],
+}
+
+
+def _num(v):
+    if v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = str(v).strip()
+    if s in ("", "-", "NA", "N/A"):
+        return None
+    try:
+        return float(s.replace(",", ""))
+    except ValueError:
+        return None
+
+
+def parse_afcd_sheet(ws) -> list[dict]:
+    rows = ws.iter_rows(values_only=True)
+    header = None
+    for _ in range(15):
+        row = next(rows, None)
+        if row is None:
+            return []
+        if any(_norm(c) == "public food key" for c in row):
+            header = [_norm(c) for c in row]
+            break
+    if header is None:
+        return []
+    idx = {h: i for i, h in enumerate(header)}
+    col = {}
+    for field, patterns in NUTRIENT_COLUMNS.items():
+        for p in patterns:
+            hit = next((i for i, h in enumerate(header) if re.search(p, h)), None)
+            if hit is not None:
+                col[field] = hit
+                break
+    if "energy_kj" not in col or "protein_g" not in col:
+        return []
+    k, n = idx["public food key"], idx.get("food name")
+    c = idx.get("classification")
+    out = []
+    for row in rows:
+        if not row or row[k] in (None, ""):
+            continue
+        rec = {"key": str(row[k]).strip(), "name": str(row[n]).strip() if n is not None else "",
+               "classification": str(row[c]) if c is not None and row[c] is not None else None}
+        for field, i in col.items():
+            rec[field] = _num(row[i]) if i < len(row) else None
+        out.append(rec)
+    return out
+
+
+def parse_afcd(path: str) -> list[dict]:
+    wb = load_workbook(path, read_only=True, data_only=True)
+    foods: dict[str, dict] = {}
+    for ws in wb.worksheets:
+        per = "100 mL" if "ml" in ws.title.lower() and "solid" not in ws.title.lower() else "100 g"
+        for rec in parse_afcd_sheet(ws):
+            rec["per"] = per
+            # Prefer the per-100 g sheet when a food is in both.
+            if rec["key"] not in foods or foods[rec["key"]]["per"] != "100 g":
+                foods[rec["key"]] = rec
+    return list(foods.values())
+
+
+# ---------------------------------------------------------------- parse AUSNUT measures
+def parse_ausnut_measures(path: str) -> list[dict]:
+    wb = load_workbook(path, read_only=True, data_only=True)
+    out = []
+    for ws in wb.worksheets:
+        rows = ws.iter_rows(values_only=True)
+        header = None
+        for _ in range(15):
+            row = next(rows, None)
+            if row is None:
+                break
+            h = [_norm(x) for x in row]
+            if any("measure" in x for x in h) and any("weight" in x or "(g)" in x for x in h):
+                header = h
+                break
+        if not header:
+            continue
+        code = next((i for i, h in enumerate(header) if "food id" in h or "food code" in h), None)
+        name = next((i for i, h in enumerate(header) if "food name" in h or h == "food description"), None)
+        desc = next((i for i, h in enumerate(header) if "measure" in h and "description" in h), None)
+        if desc is None:
+            desc = next((i for i, h in enumerate(header) if "measure" in h), None)
+        grams = next((i for i, h in enumerate(header) if "weight" in h or h.endswith("(g)")), None)
+        if None in (code, name, desc, grams):
+            continue
+        for row in rows:
+            if not row or row[code] in (None, "") or _num(row[grams]) is None:
+                continue
+            out.append({"ausnut_code": str(row[code]), "food_name": str(row[name]),
+                        "description": str(row[desc]), "grams": _num(row[grams])})
+    return out
+
+
+# ---------------------------------------------------------------- load
+def _classify(path: str) -> str | None:
+    low = os.path.basename(path).lower()
+    if "measure" in low:
+        return "measures"
+    if "nutrient" in low or "afcd" in low or "release" in low:
+        return "afcd"
+    return None
+
+
+def load(raw: str = RAW, db_url: str | None = None) -> dict:
+    files = [os.path.join(raw, f) for f in sorted(os.listdir(raw)) if f.lower().endswith(".xlsx")]
+    Session = session_factory(db_url)
+    foods: list[dict] = []
+    measures: list[dict] = []
+    for f in files:
+        kind = _classify(f)
+        if kind == "measures":
+            measures += parse_ausnut_measures(f)
+        else:
+            got = parse_afcd(f)
+            if got and len(got) > len(foods):
+                foods = got  # the nutrient file is the one with a full Public Food Key table
+    if not foods:
+        raise SystemExit(f"No AFCD nutrient table found in {raw}. Run `fetch` first.")
+    with Session() as s:
+        s.execute(delete(IngredientMap))
+        s.execute(delete(Food))
+        s.execute(delete(Measure))
+        s.add_all(Food(source="AFCD", **f) for f in foods)
+        s.add_all(Measure(**m) for m in measures)
+        s.flush()
+        all_foods = s.scalars(select(Food)).all()
+        unresolved = []
+        for key in INGREDIENTS:
+            food = resolve_ingredient(key, all_foods)
+            if food is None:
+                unresolved.append(key)
+            else:
+                s.add(IngredientMap(ingredient=key, food_key=food.key))
+        s.commit()
+    report = {"foods": len(foods), "measures": len(measures),
+              "ingredients_resolved": len(INGREDIENTS) - len(unresolved), "unresolved": unresolved}
+    return report
+
+
+def main(argv=None):
+    argv = argv or sys.argv[1:]
+    cmd = argv[0] if argv else "all"
+    if cmd in ("fetch", "all"):
+        fetch()
+    if cmd in ("load", "all"):
+        print(load())
+
+
+if __name__ == "__main__":
+    main()
