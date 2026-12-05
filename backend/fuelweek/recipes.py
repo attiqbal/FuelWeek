@@ -48,7 +48,7 @@ RECIPES: list[Recipe] = [
     # breakfast
     R("porridge_banana", "Porridge with banana", "breakfast",
       [("oats", 45), ("milk", 250), ("banana", 120)], method="Simmer oats in milk 4 to 5 min; top with sliced banana."),
-    R("yoghurt_berries", "Greek yoghurt with berries and almonds", "breakfast",
+    R("yoghurt_berries", "Natural yoghurt with berries and almonds", "breakfast",
       [("yoghurt", 200), ("strawberry", 100), ("blueberry", 50), ("almonds", 15), ("oats", 20)], no_cook=True),
     R("eggs_toast", "Boiled eggs on wholemeal toast with tomato", "breakfast",
       [("egg", 120), ("bread_wholemeal", 80), ("tomato", 80), ("spinach", 30)]),
