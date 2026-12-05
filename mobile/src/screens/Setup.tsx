@@ -23,6 +23,7 @@ export default function Setup({ onDone, existing }: { onDone: () => void; existi
   const [flags, setFlags] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [referral, setReferral] = useState<string | null>(null);
+  const [planWarning, setPlanWarning] = useState<string | null>(null);
 
   useEffect(() => { api('/cities').then((c) => setCities(c.map((x: any) => x.name))).catch((e) => setError(`Can't reach the API: ${e.message}`)); }, []);
 
@@ -37,12 +38,14 @@ export default function Setup({ onDone, existing }: { onDone: () => void; existi
     try {
       if (existing) {
         const r = await api('/me/profile', { method: 'PUT', body });
-        if (r.referral.length) setReferral(r.referral.join(', '));
+        if (r.referral.length) { setReferral(r.referral_message); return; }
+        if (r.plan_warning) { setPlanWarning(r.plan_warning); return; }
         onDone();
       } else {
         const r = await api('/users', { body });
         await saveToken(r.token);
         if (r.referral.length) { setReferral(r.referral_message); return; }
+        if (r.plan_warning) { setPlanWarning(r.plan_warning); return; }
         onDone();
       }
     } catch (e: any) { setError(e.message); }
@@ -51,6 +54,11 @@ export default function Setup({ onDone, existing }: { onDone: () => void; existi
   if (referral) {
     return (
       <Card><H>Thanks for setting up</H><Sub>{referral}</Sub><Btn title="Continue to tracking" onPress={onDone} /></Card>
+    );
+  }
+  if (planWarning) {
+    return (
+      <Card><H>Saved</H><Sub testID="plan-warning">{planWarning}</Sub><Btn title="Continue" onPress={onDone} /></Card>
     );
   }
   return (

@@ -16,7 +16,7 @@ from . import weather as wx
 from .db import Food, IngredientMap, LogEntry, Measure, Plan, Product, User, session_factory
 from .nudges import nudges_for
 from .nutrition import per_grams
-from .planner import ReferralRequired, generate_week
+from .planner import NoPlanFits, ReferralRequired, generate_week, plan_gap
 from .shopping import shopping_list
 from .rules import (APD_FIND, REFERRAL_MESSAGE, Profile, daily_targets, energy_display, referral)
 
@@ -67,6 +67,12 @@ def _forecast(s, p: Profile):
         return {"source": "Open-Meteo", "error": f"forecast unavailable: {e}", "days": {}}
 
 
+def _plan_warning(p: Profile) -> str | None:
+    """Say up front, at sign-up, when weekly plans can't cover these settings yet."""
+    gap = plan_gap(None, p.pattern, p.allergies)
+    return gap.message if gap else None
+
+
 # ------------------------------------------------------------------ meta
 @app.get("/health")
 def health(s=Depends(get_session)):
@@ -90,7 +96,7 @@ def create_user(body: ProfileIn, s=Depends(get_session)):
     p = Profile.from_dict(u.profile)
     why = referral(p)
     return {"id": u.id, "token": u.token, "plus": u.plus, "referral": why,
-            "referral_message": REFERRAL_MESSAGE if why else None}
+            "referral_message": REFERRAL_MESSAGE if why else None, "plan_warning": _plan_warning(p)}
 
 
 @app.get("/me")
@@ -105,7 +111,10 @@ def update_profile(body: ProfileIn, u: User = Depends(current_user), s=Depends(g
     u = s.merge(u)
     u.profile = body.model_dump()
     s.commit()
-    return {"ok": True, "referral": referral(Profile.from_dict(u.profile))}
+    p = Profile.from_dict(u.profile)
+    why = referral(p)
+    return {"ok": True, "referral": why, "referral_message": REFERRAL_MESSAGE if why else None,
+            "plan_warning": _plan_warning(p)}
 
 
 @app.post("/me/plus")
@@ -301,6 +310,8 @@ def create_plan(body: WeekIn, u: User = Depends(current_user), s=Depends(get_ses
         plan = generate_week(s, p, body.start, fc, seed=u.id)
     except ReferralRequired as e:
         raise HTTPException(403, {"message": str(e), "reasons": e.reasons})
+    except NoPlanFits as e:
+        raise HTTPException(422, e.detail())
     plan["weather_source"] = fc.get("error") or "Open-Meteo forecast"
     row = Plan(user_id=u.id, start=body.start, body=plan)
     s.add(row)
@@ -359,7 +370,12 @@ def change_plan(plan_id: int, body: ChangeIn, u: User = Depends(current_user), s
     keep = {d["date"]: d for d in old["days"] if d["date"] < body.day.isoformat()}
     p = Profile.from_dict(u.profile)
     fc = _forecast(s, p)
-    plan = generate_week(s, p, row.start, fc, changes=changes, keep=keep, seed=u.id + len(changes))
+    try:
+        plan = generate_week(s, p, row.start, fc, changes=changes, keep=keep, seed=u.id + len(changes))
+    except ReferralRequired as e:
+        raise HTTPException(403, {"message": str(e), "reasons": e.reasons})
+    except NoPlanFits as e:
+        raise HTTPException(422, e.detail())
     plan["changes"] = changes
     plan["weather_source"] = fc.get("error") or "Open-Meteo forecast"
     before = {d["date"]: d["energy"] for d in old["days"]}

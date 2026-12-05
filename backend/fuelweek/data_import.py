@@ -210,7 +210,6 @@ def _classify(path: str) -> str | None:
 
 def load(raw: str = RAW, db_url: str | None = None) -> dict:
     files = [os.path.join(raw, f) for f in sorted(os.listdir(raw)) if f.lower().endswith(".xlsx")]
-    Session = session_factory(db_url)
     foods: list[dict] = []
     measures: list[dict] = []
     for f in files:
@@ -223,6 +222,12 @@ def load(raw: str = RAW, db_url: str | None = None) -> dict:
                 foods = got  # the nutrient file is the one with a full Public Food Key table
     if not foods:
         raise SystemExit(f"No AFCD nutrient table found in {raw}. Run `fetch` first.")
+    return store(foods, measures, db_url)
+
+
+def store(foods: list[dict], measures: list[dict], db_url: str | None = None) -> dict:
+    """Replace the foods and measures tables and resolve every planner ingredient to an AFCD row."""
+    Session = session_factory(db_url)
     with Session() as s:
         s.execute(delete(IngredientMap))
         s.execute(delete(Food))
@@ -244,6 +249,39 @@ def load(raw: str = RAW, db_url: str | None = None) -> dict:
     return report
 
 
+SNAPSHOT_FIELDS = ["key", "name", "classification", "per", "energy_kj", "protein_g", "fat_g", "sat_fat_g",
+                   "carb_g", "sugars_g", "fibre_g", "sodium_mg"]
+
+
+def read_snapshot(path: str) -> list[dict]:
+    """AFCD foods exported from an imported database (see tests/data/README.md). Same numbers as the
+    FSANZ workbook; used so planner tests run on real AFCD values without a network connection."""
+    import csv
+    import gzip
+    with gzip.open(path, "rt", newline="") as fh:
+        out = []
+        for row in csv.DictReader(fh):
+            rec = {k: row[k] for k in ("key", "name", "classification", "per")}
+            rec["classification"] = rec["classification"] or None
+            for k in SNAPSHOT_FIELDS[4:]:
+                rec[k] = _num(row[k])
+            out.append(rec)
+    return out
+
+
+def write_snapshot(path: str, db_url: str | None = None) -> int:
+    """Export the imported AFCD foods table to a gzipped CSV (the test snapshot)."""
+    import csv
+    import gzip
+    with session_factory(db_url)() as s, gzip.open(path, "wt", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(SNAPSHOT_FIELDS)
+        rows = s.scalars(select(Food).order_by(Food.key)).all()
+        for f in rows:
+            w.writerow([getattr(f, k) if getattr(f, k) is not None else "" for k in SNAPSHOT_FIELDS])
+    return len(rows)
+
+
 def main(argv=None):
     argv = argv or sys.argv[1:]
     cmd = argv[0] if argv else "all"
@@ -251,6 +289,9 @@ def main(argv=None):
         fetch()
     if cmd in ("load", "all"):
         print(load())
+    if cmd == "snapshot":
+        out = argv[1] if len(argv) > 1 else os.path.join(ROOT, "backend", "tests", "data", "afcd_foods.csv.gz")
+        print(f"wrote {write_snapshot(out)} foods to {out}")
 
 
 if __name__ == "__main__":

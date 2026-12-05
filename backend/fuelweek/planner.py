@@ -35,16 +35,57 @@ class ReferralRequired(Exception):
         self.reasons = reasons
 
 
-def _pool(table: FoodTable, p: Profile) -> dict[str, list[Recipe]]:
-    allergies = set(p.allergies or ())
+SLOT_WORDS = {"breakfast": "breakfast", "lunch": "lunch", "dinner": "dinner", "snack": "snacks"}
+ALLERGY_WORDS = {"gluten": "gluten", "dairy": "dairy", "egg": "egg", "peanut": "peanuts",
+                 "tree_nut": "tree nuts", "fish": "fish", "shellfish": "shellfish", "soy": "soy",
+                 "sesame": "sesame"}
+
+
+def _and(words: list[str]) -> str:
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+class NoPlanFits(Exception):
+    """The recipe library has no meal for a slot with this eating pattern and these allergies."""
+
+    def __init__(self, pattern: str, allergies, slots: list[str]):
+        self.pattern, self.allergies, self.slots = pattern, sorted(allergies), slots
+        who = {"omnivore": "", "halal": "halal ", "vegetarian": "vegetarian ", "vegan": "vegan ",
+               "pescatarian": "pescatarian "}.get(pattern, "")
+        free = (" free of " + _and([ALLERGY_WORDS.get(a, a) for a in self.allergies])) if self.allergies else ""
+        self.message = (f"We can't build a weekly plan for these settings yet: we don't have enough {who}meals"
+                        f"{free} for {_and([SLOT_WORDS[s] for s in slots])}. Your allergy settings stay as "
+                        "they are, because we never swap in a food you've said you can't eat. You can still "
+                        "track meals and scan barcodes, and we'll tell you when plans cover these settings.")
+        super().__init__(self.message)
+
+    def detail(self) -> dict:
+        return {"message": self.message, "code": "no_plan_fits", "pattern": self.pattern,
+                "allergies": self.allergies, "slots": self.slots}
+
+
+def recipe_pool(table: FoodTable | None, pattern: str, allergies) -> dict[str, list[Recipe]]:
+    """Recipes that fit the eating pattern and allergies, by slot. table=None skips the AFCD
+    availability check (used to warn at sign-up, before any plan is made)."""
+    allergies = set(allergies or ())
     pool: dict[str, list[Recipe]] = {"breakfast": [], "lunch": [], "dinner": [], "snack": []}
     for r in RECIPES:
-        if table.available(r) and r.fits(p.pattern, allergies):
+        if (table is None or table.available(r)) and r.fits(pattern, allergies):
             pool[r.slot].append(r)
-    missing = [s for s, rs in pool.items() if not rs]
-    if missing:
-        raise ValueError(f"No recipes fit these settings for: {', '.join(missing)}")
     return pool
+
+
+def plan_gap(table: FoodTable | None, pattern: str, allergies) -> NoPlanFits | None:
+    pool = recipe_pool(table, pattern, allergies)
+    missing = [s for s, rs in pool.items() if not rs]
+    return NoPlanFits(pattern, allergies or (), missing) if missing else None
+
+
+def _pool(table: FoodTable, p: Profile) -> dict[str, list[Recipe]]:
+    gap = plan_gap(table, p.pattern, p.allergies)
+    if gap:
+        raise gap
+    return recipe_pool(table, p.pattern, p.allergies)
 
 
 class _Base:
