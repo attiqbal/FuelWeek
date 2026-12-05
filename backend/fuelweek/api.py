@@ -371,3 +371,237 @@ def change_plan(plan_id: int, body: ChangeIn, u: User = Depends(current_user), s
     s.add(new)
     s.commit()
     return {"id": new.id, **plan}
+
+
+# ------------------------------------------------------------------ shopping list, pantry, household (free)
+# The list is free: a Plus plan fills it, and anyone can add their own items, tick, share and use
+# the pantry. One list per household per week, built from every member's plan.
+from fastapi.responses import HTMLResponse, PlainTextResponse  # noqa: E402
+
+from . import shoplist as sl  # noqa: E402
+
+
+def _week(week: date | None) -> date:
+    d = week or date.today()
+    return d - timedelta(days=d.weekday())
+
+
+@app.get("/household")
+def get_household(u: User = Depends(current_user), s=Depends(get_session)):
+    h = sl.household_of(s, u)
+    mem = sl.members(s, h)
+    return {"id": h.id, "invite_code": h.invite_code, "store": h.store,
+            "members": [{"you": m.user_id == u.id, "name": m.name} for m in mem],
+            "aisles": sl.aisle_order(h), "stores": [{"id": k, "name": v["name"]} for k, v in sl.STORES.items()]}
+
+
+class JoinIn(BaseModel):
+    code: str = Field(min_length=4, max_length=16)
+
+
+@app.post("/household/join")
+def join_household(body: JoinIn, u: User = Depends(current_user), s=Depends(get_session)):
+    try:
+        sl.join(s, u, body.code)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    return get_household(u, s)
+
+
+@app.post("/household/leave")
+def leave_household(u: User = Depends(current_user), s=Depends(get_session)):
+    sl.leave(s, u)
+    return get_household(u, s)
+
+
+class HouseholdIn(BaseModel):
+    name: str | None = Field(None, max_length=60)
+    store: str | None = None
+    aisles: list[str] | None = None
+
+
+@app.put("/household")
+def update_household(body: HouseholdIn, u: User = Depends(current_user), s=Depends(get_session)):
+    h = sl.household_of(s, u)
+    if body.name is not None:
+        s.get(sl.HouseholdMember, u.id).name = body.name.strip() or None
+    if body.store is not None:
+        if body.store not in sl.STORES:
+            raise HTTPException(422, "Unknown store")
+        h.store = body.store
+    if body.aisles is not None:
+        if set(body.aisles) - set(sl.ALL_AISLES):
+            raise HTTPException(422, "Unknown aisle")
+        h.aisle_orders = {**(h.aisle_orders or {}), h.store: body.aisles}
+    s.commit()
+    return get_household(u, s)
+
+
+def _list_for(u: User, s, week: date | None):
+    h = sl.household_of(s, u)
+    return h, sl.get_list(s, h, _week(week))
+
+
+@app.get("/lists/current")
+def current_list(week: date | None = None, since: int | None = None, u: User = Depends(current_user),
+                 s=Depends(get_session)):
+    """This week's household list. since=<version>: answers {"unchanged": true} when nothing changed,
+    so phones can check every few seconds cheaply."""
+    h, lst = _list_for(u, s, week)
+    if since is not None and since == lst.version:
+        return {"unchanged": True, "version": lst.version}
+    return sl.list_json(s, h, lst, u.id)
+
+
+class OpsIn(BaseModel):
+    ops: list[dict] = Field(max_length=500)
+
+
+@app.post("/lists/{list_id}/ops")
+def list_ops(list_id: int, body: OpsIn, u: User = Depends(current_user), s=Depends(get_session)):
+    h = sl.household_of(s, u)
+    lst = s.get(sl.ShoppingList, list_id)
+    if not lst or lst.household_id != h.id:
+        raise HTTPException(404, "Not found")
+    results = sl.apply_ops(s, h, lst, body.ops, u.id)
+    lst = sl.get_list(s, h, lst.week_start)  # a pantry change can rebuild it
+    return {"results": results, "list": sl.list_json(s, h, lst, u.id)}
+
+
+@app.get("/lists/{list_id}/text", response_class=PlainTextResponse)
+def list_text(list_id: int, checked: bool = False, u: User = Depends(current_user), s=Depends(get_session)):
+    h = sl.household_of(s, u)
+    lst = s.get(sl.ShoppingList, list_id)
+    if not lst or lst.household_id != h.id:
+        raise HTTPException(404, "Not found")
+    return sl.to_text(sl.list_json(s, h, lst, u.id), include_checked=checked)
+
+
+@app.post("/lists/{list_id}/share")
+def list_share(list_id: int, reset: bool = False, u: User = Depends(current_user), s=Depends(get_session)):
+    """A link anyone can open in a browser to see and tick the list (no app, no sign-in).
+    reset=true makes a new link and stops the old one working."""
+    h = sl.household_of(s, u)
+    lst = s.get(sl.ShoppingList, list_id)
+    if not lst or lst.household_id != h.id:
+        raise HTTPException(404, "Not found")
+    return {"token": sl.ensure_share_token(s, lst, reset), "path": f"/s/{lst.share_token}"}
+
+
+@app.delete("/lists/{list_id}/share")
+def list_unshare(list_id: int, u: User = Depends(current_user), s=Depends(get_session)):
+    h = sl.household_of(s, u)
+    lst = s.get(sl.ShoppingList, list_id)
+    if not lst or lst.household_id != h.id:
+        raise HTTPException(404, "Not found")
+    lst.share_token = None
+    s.commit()
+    return {"ok": True}
+
+
+def _shared(s, token: str):
+    lst = s.scalars(select(sl.ShoppingList).where(sl.ShoppingList.share_token == token)).first()
+    if not lst or not token:
+        raise HTTPException(404, "This link has been turned off or never existed.")
+    return s.get(sl.Household, lst.household_id), lst
+
+
+@app.get("/s/{token}/data")
+def shared_data(token: str, since: int | None = None, s=Depends(get_session)):
+    h, lst = _shared(s, token)
+    lst = sl.get_list(s, h, lst.week_start)
+    if since is not None and since == lst.version:
+        return {"unchanged": True, "version": lst.version}
+    data = sl.list_json(s, h, lst)
+    data.pop("share_token", None)
+    return data
+
+
+class SharedOpIn(BaseModel):
+    op_id: str | None = Field(None, max_length=64)
+    type: Literal["check", "add"]
+    item_id: int | None = None
+    checked: bool | None = None
+    text: str | None = Field(None, max_length=120)
+
+
+@app.post("/s/{token}/ops")
+def shared_op(token: str, body: SharedOpIn, s=Depends(get_session)):
+    """Someone with the link can tick items and add items, nothing else."""
+    h, lst = _shared(s, token)
+    res = sl.apply_ops(s, h, lst, [body.model_dump(exclude_none=True)], None)
+    data = sl.list_json(s, h, lst)
+    data.pop("share_token", None)
+    return {"results": res, "list": data}
+
+
+@app.get("/s/{token}", response_class=HTMLResponse)
+def shared_page(token: str, s=Depends(get_session)):
+    _shared(s, token)
+    from .sharepage import PAGE
+    return PAGE
+
+
+# ------------------------------------------------------------------ pantry
+@app.get("/pantry")
+def get_pantry(u: User = Depends(current_user), s=Depends(get_session)):
+    return sl.pantry_json(s, sl.household_of(s, u), date.today())
+
+
+class PantryIn(BaseModel):
+    text: str = Field(min_length=1, max_length=120)
+    staple: bool = False
+    expires_on: date | None = None
+
+
+@app.post("/pantry")
+def add_pantry(body: PantryIn, u: User = Depends(current_user), s=Depends(get_session)):
+    h = sl.household_of(s, u)
+    sl.add_pantry(s, h, body.text, staple=body.staple, expires_on=body.expires_on)
+    return sl.pantry_json(s, h, date.today())
+
+
+class PantryEditIn(BaseModel):
+    amount: str | None = Field(None, max_length=40)  # "500 g", "2 L", "6", "" = some
+    staple: bool | None = None
+    expires_on: date | None = None
+
+
+@app.put("/pantry/{pid}")
+def edit_pantry(pid: int, body: PantryEditIn, u: User = Depends(current_user), s=Depends(get_session)):
+    h = sl.household_of(s, u)
+    p = s.get(sl.PantryItem, pid)
+    if not p or p.household_id != h.id:
+        raise HTTPException(404, "Not found")
+    if body.amount is not None:
+        if not body.amount.strip():
+            p.amount = None
+        else:
+            e = sl.parse_entry(body.amount if any(c.isalpha() for c in body.amount) else f"{body.amount} {p.unit}")
+            amt = sl.to_ing_unit(p.ingredient, e["qty"], e["unit"]) if p.ingredient else e["qty"]
+            if amt is None:
+                raise HTTPException(422, "Couldn't read that amount. Try '500 g', '2 L' or '6'.")
+            p.amount = amt
+    if body.staple is not None:
+        p.staple = body.staple
+        if body.staple:
+            p.amount = None
+    if "expires_on" in body.model_fields_set:
+        p.expires_on = body.expires_on
+    h.pantry_version = (h.pantry_version or 0) + 1
+    s.commit()
+    return sl.pantry_json(s, h, date.today())
+
+
+@app.delete("/pantry/{pid}")
+def delete_pantry(pid: int, u: User = Depends(current_user), s=Depends(get_session)):
+    h = sl.household_of(s, u)
+    p = s.get(sl.PantryItem, pid)
+    if not p or p.household_id != h.id:
+        raise HTTPException(404, "Not found")
+    for x in s.scalars(select(sl.PantryUse).where(sl.PantryUse.pantry_id == p.id)):
+        s.delete(x)
+    s.delete(p)
+    h.pantry_version = (h.pantry_version or 0) + 1
+    s.commit()
+    return sl.pantry_json(s, h, date.today())
