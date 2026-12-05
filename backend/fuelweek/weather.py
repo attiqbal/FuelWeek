@@ -41,6 +41,7 @@ def fetch_forecast(lat: float, lon: float, client: httpx.Client | None = None) -
     c = client or httpx.Client(timeout=15)
     r = c.get(FORECAST_URL, params={
         "latitude": lat, "longitude": lon, "timezone": "auto", "forecast_days": 16,
+        "past_days": 1,  # a phone or server behind local time still asks for "yesterday"
         "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max,weather_code",
     })
     r.raise_for_status()

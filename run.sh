@@ -22,7 +22,7 @@ case "${1:-help}" in
     (cd "$ROOT/backend" && FUELWEEK_LIVE=1 "$PY" -m pytest -q tests/test_live.py -s)
     ;;
   api)
-    (cd "$ROOT/backend" && "$PY" -m uvicorn fuelweek.api:app --host 0.0.0.0 --port 8000)
+    (cd "$ROOT/backend" && "$PY" -m uvicorn fuelweek.api:app --host 0.0.0.0 --port "${PORT:-8000}")
     ;;
   app)
     (cd "$ROOT/mobile" && npx expo start)
