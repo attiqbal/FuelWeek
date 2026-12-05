@@ -47,7 +47,7 @@ SHOP: dict[str, Shop] = {
     # grains
     "oats": S("Pantry", 0),
     "bread_wholemeal": S("Bakery", 7, pack_g=650, pack_name="loaf"),
-    "wrap": S("Bakery", 14, pack_g=40, pack_name="wrap"),
+    "wrap": S("Bakery", 14, pack_g=65, pack_name="wrap"),  # AUSNUT regular pita/wrap about 66 g
     "rice_brown": S("Pantry", 0, 0.4, "dry"),
     "rice_white": S("Pantry", 0, 0.4, "dry"),
     "pasta": S("Pantry", 0, 0.45, "dry"),
@@ -83,7 +83,8 @@ SHOP: dict[str, Shop] = {
     "beef_mince": S("Meat and seafood", 2, 1.33, "raw", freezable=True),
     "salmon": S("Meat and seafood", 2, 1.2, "raw", freezable=True),
     "tuna_canned": S("Pantry", 0, pack_g=130, pack_name="185 g can"),
-    "prawns": S("Meat and seafood", 2, 2.0, "cooked, in shell", freezable=True),
+    # cooked prawns are usually sold already thawed: don't refreeze, buy them close to use
+    "prawns": S("Meat and seafood", 2, 2.0, "cooked, in shell"),
     "tofu": S("Fridge", 10),
     "chickpeas": S("Pantry", 0, pack_g=240, pack_name="400 g can"),
     "lentils": S("Pantry", 0, pack_g=240, pack_name="400 g can"),
@@ -101,18 +102,37 @@ SHOP: dict[str, Shop] = {
 }
 
 
+# When the AFCD food an ingredient resolved to is not canned, it is bought dry and cooked at home,
+# so the list follows the food the nutrients come from.
+DRY_IF_NOT_CANNED = {
+    "lentils": S("Pantry", 0, 0.4, "dried"),
+    "chickpeas": S("Pantry", 0, 0.4, "dried"),
+}
+
+
 def keeps_days(ingredient: str) -> int:
     return SHOP[ingredient].keeps_days
 
 
-def out_of_date(ingredient: str, day_index: int) -> bool:
-    """True when a food bought on day 0 of the plan won't still be fresh on day_index."""
+def out_of_date(ingredient: str, age_days: int) -> bool:
+    """True when a food bought age_days before it is eaten won't still be fresh.
+    The main shop is the day before the plan's first day, so day 1 of the plan is age 1."""
     k = SHOP[ingredient].keeps_days
-    return k > 0 and day_index >= k
+    return k > 0 and age_days > k
 
 
-def _amount(ing: str, grams_eaten: float) -> dict:
-    sh = SHOP[ing]
+def _shop_for(ing: str, afcd_name: str | None) -> Shop:
+    if ing in DRY_IF_NOT_CANNED and afcd_name and "canned" not in afcd_name.lower():
+        return DRY_IF_NOT_CANNED[ing]
+    return SHOP[ing]
+
+
+def _shop_label(ing: str) -> str:
+    return (INGREDIENTS[ing].label or ing).replace(", cooked", "").replace(", canned, drained", "")
+
+
+def _amount(ing: str, grams_eaten: float, sh: Shop | None = None) -> dict:
+    sh = sh or SHOP[ing]
     buy = grams_eaten * sh.buy_factor
     unit = "mL" if ing == "milk" else "g"
     out = {"grams_eaten": round(grams_eaten), "buy_amount": int(math.ceil(buy / 10) * 10), "unit": unit}
@@ -128,61 +148,70 @@ def _amount(ing: str, grams_eaten: float) -> dict:
     return out
 
 
-def shopping_list(plan: dict, shop_day: str | None = None) -> dict:
+def shopping_list(plan: dict, first_day: str | None = None) -> dict:
     """Shopping list for a weekly plan.
 
-    One main shop on the first day. Fresh food that won't keep until the day it's eaten goes
-    on a top-up shop list (dated), or, for raw meat and fish, "freeze on shopping day".
+    One main shop the day before the first planned day (so day-1 breakfast and overnight oats
+    are covered). Fresh food that won't keep until it is eaten goes on dated top-up shops, each
+    the day before it is first needed. Raw meat and fish for later in the week: freeze on
+    shopping day instead.
     """
     days = plan["days"]
-    start = date.fromisoformat(shop_day or days[0]["date"])
-    # ingredient -> list of (day_index, grams, meal name, date)
+    first = date.fromisoformat(first_day or days[0]["date"])
+    shop = first - timedelta(days=1)
+    # ingredient -> list of (age at eating, grams, meal name, date)
     uses: dict[str, list[tuple[int, float, str, str]]] = {}
+    afcd: dict[str, str] = {}
     for d in days:
-        idx = (date.fromisoformat(d["date"]) - start).days
-        if idx < 0:
+        if d["date"] < first.isoformat():
             continue  # already eaten
+        age = (date.fromisoformat(d["date"]) - shop).days
         for m in d["meals"]:
             for it in m["items"]:
-                uses.setdefault(it["ingredient"], []).append((idx, it["grams"], m["name"], d["date"]))
+                uses.setdefault(it["ingredient"], []).append((age, it["grams"], m["name"], d["date"]))
+                afcd[it["ingredient"]] = it.get("afcd_name") or ""
 
     main: dict[str, list] = {a: [] for a in AISLES}
     topups: dict[int, list] = {}
-    freeze: list[str] = []
+    froze = False
     for ing, rows in sorted(uses.items(), key=lambda kv: (SHOP[kv[0]].keeps_days or 999, kv[0])):
-        sh = SHOP[ing]
-        label = INGREDIENTS[ing].label or ing
-        fresh = [r for r in rows if not out_of_date(ing, r[0])]
-        late = [r for r in rows if out_of_date(ing, r[0])]
-        if sh.freezable and late:
-            fresh, late = rows, []
-            freeze.append(label)
-        if fresh:
-            line = {"ingredient": ing, "label": label, **_amount(ing, sum(r[1] for r in fresh)),
-                    "keeps_days": sh.keeps_days or None, "use_by_day": max(r[3] for r in fresh),
-                    "meals": sorted({r[2] for r in fresh})}
-            if label in freeze:
-                line["note"] = "Freeze what you won't eat in the next 2 days; thaw in the fridge overnight."
-            main[sh.aisle].append(line)
-        if late:
-            # top-up on the first late day, covering every later use
-            first = min(r[0] for r in late)
-            topups.setdefault(first, []).append(
-                {"ingredient": ing, "label": label, "aisle": sh.aisle, **_amount(ing, sum(r[1] for r in late)),
-                 "meals": sorted({r[2] for r in late})})
+        sh = _shop_for(ing, afcd[ing])
+        label = _shop_label(ing)
+        if sh.freezable or not sh.keeps_days:
+            batches = {0: rows}
+        else:
+            # main shop covers what keeps; each later batch is bought the day before it's first needed
+            batches, bought = {}, 0
+            for r in sorted(rows):
+                if r[0] - bought > sh.keeps_days:
+                    bought = r[0] - 1
+                batches.setdefault(bought, []).append(r)
+        for bought, rs in sorted(batches.items()):
+            line = {"ingredient": ing, "label": label, "aisle": sh.aisle, **_amount(ing, sum(r[1] for r in rs), sh),
+                    "keeps_days": sh.keeps_days or None, "last_used": max(r[3] for r in rs),
+                    "meals": sorted({r[2] for r in rs})}
+            if bought == 0:
+                if sh.freezable and any(out_of_date(ing, r[0]) for r in rs):
+                    line["note"] = "Freeze what you won't eat in the next 2 days; thaw in the fridge overnight."
+                    froze = True
+                main[sh.aisle].append(line)
+            else:
+                topups.setdefault(bought, []).append(line)
 
-    top_list = [{"date": (start + timedelta(days=i)).isoformat(), "items": items}
+    top_list = [{"date": (shop + timedelta(days=i)).isoformat(), "items": items}
                 for i, items in sorted(topups.items())]
     notes = [LEFTOVERS_NOTE]
-    if freeze:
+    if froze:
         notes.append(THAW_NOTE)
     notes.append("Amounts for cooked, peeled or shelled foods are approximate as-bought weights. "
                  "Nutrients in your plan are worked out from AFCD, not from this list.")
-    return {"shop_date": start.isoformat(), "main": [{"aisle": a, "items": main[a]} for a in AISLES if main[a]],
+    return {"shop_date": shop.isoformat(), "first_day": first.isoformat(),
+            "main": [{"aisle": a, "items": main[a]} for a in AISLES if main[a]],
             "top_ups": top_list, "notes": notes}
 
 
 def freshness_penalty(recipe_items, day_index: int) -> int:
-    """Number of ingredients in a recipe that won't keep from the main shop to this day.
-    Raw meat and fish don't count: they can be frozen on shopping day."""
-    return sum(1 for ing, _ in recipe_items if not SHOP[ing].freezable and out_of_date(ing, day_index))
+    """Number of ingredients in a recipe that won't keep from the main shop (the day before the
+    plan's first day) to day_index (0 = first day). Raw meat and fish don't count: they can be
+    frozen on shopping day."""
+    return sum(1 for ing, _ in recipe_items if not SHOP[ing].freezable and out_of_date(ing, day_index + 1))

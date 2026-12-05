@@ -37,16 +37,23 @@ def test_list_covers_every_gram_in_the_plan(session):
     assert order == [a for a in AISLES if a in order]
 
 
-def test_fresh_food_is_never_on_the_main_shop_past_its_keep_time(session):
+def test_fresh_food_is_never_bought_past_its_keep_time(session):
     plan = generate_week(session, PROFILE, MON, fake_forecast(MON))
     shop = plan["shopping"]
-    for a in shop["main"]:
-        for it in a["items"]:
-            used = (date.fromisoformat(it["use_by_day"]) - MON).days
-            if not SHOP[it["ingredient"]].freezable:
-                assert not out_of_date(it["ingredient"], used), it
+    assert shop["shop_date"] == "2026-12-06"  # Sunday before: covers Monday breakfast
+    buys = [(shop["shop_date"], it) for a in shop["main"] for it in a["items"]]
+    buys += [(t["date"], it) for t in shop["top_ups"] for it in t["items"]]
+    for bought, it in buys:
+        age = (date.fromisoformat(it["last_used"]) - date.fromisoformat(bought)).days
+        if not SHOP[it["ingredient"]].freezable:
+            assert not out_of_date(it["ingredient"], age), (bought, it)
     for t in shop["top_ups"]:
-        assert t["date"] > MON.isoformat()
+        # bought the day before it is first needed, never on the day
+        first_need = min(d["date"] for d in plan["days"] for m in d["meals"]
+                         if m["name"] in t["items"][0]["meals"]
+                         and any(i["ingredient"] == t["items"][0]["ingredient"] for i in m["items"])
+                         and d["date"] > t["date"])
+        assert t["date"] < first_need
 
 
 def test_cooked_and_peeled_foods_are_bought_as_bought():
@@ -58,22 +65,39 @@ def test_cooked_and_peeled_foods_are_bought_as_bought():
     assert lines["chicken"]["buy_amount"] == 200 and "raw" in lines["chicken"]["text"]
     assert lines["egg"]["text"] == "3 eggs"
     assert lines["chickpeas"]["text"] == "2 x 400 g can"
+    assert lines["chicken"]["label"] == "chicken breast"  # no "cooked" next to a raw weight
+
+
+def test_dried_legumes_when_afcd_food_is_not_canned():
+    plan = {"days": [{"date": "2026-12-07", "meals": [{"name": "dal", "items": [
+        {"ingredient": "lentils", "grams": 200, "afcd_name": "Lentil, dried, boiled, drained"}]}]}]}
+    line = shopping_list(plan)["main"][0]["items"][0]
+    assert line["text"] == "about 80 g dried" and "packs" not in line
+
+
+def test_wraps_counted_at_a_real_wrap_weight():
+    plan = {"days": [{"date": "2026-12-07", "meals": [{"name": "w", "items": [{"ingredient": "wrap", "grams": 70}]},
+                                                      {"name": "w2", "items": [{"ingredient": "wrap", "grams": 65}]}]}]}
+    assert shopping_list(plan)["main"][0]["items"][0]["text"] == "3 wraps"  # 135 g / 65 g, rounded up
 
 
 def test_late_week_fish_is_frozen_not_topped_up():
     plan = {"days": [{"date": f"2026-12-{7 + i:02d}", "meals": [{"name": "salmon tray bake", "items": [
-        {"ingredient": "salmon", "grams": 120}, {"ingredient": "spinach", "grams": 60}]}]} for i in range(7)]}
+        {"ingredient": "salmon", "grams": 120}, {"ingredient": "spinach", "grams": 60},
+        {"ingredient": "prawns", "grams": 50}]}]} for i in range(7)]}
     shop = shopping_list(plan)
     main = {it["ingredient"]: it for a in shop["main"] for it in a["items"]}
     assert main["salmon"]["grams_eaten"] == 840 and "Freeze" in main["salmon"]["note"]
-    tops = [it["ingredient"] for t in shop["top_ups"] for it in t["items"]]
-    assert tops == ["spinach"]  # baby spinach keeps 3 days: day 4 onward is a top-up
-    assert shop["top_ups"][0]["date"] == "2026-12-10"
+    # spinach keeps 3 days from the Sunday shop (Mon-Wed); cooked prawns 2 days and are never refrozen
+    tops = {(t["date"], it["ingredient"]): it["grams_eaten"] for t in shop["top_ups"] for it in t["items"]}
+    assert tops == {("2026-12-08", "prawns"): 100, ("2026-12-10", "prawns"): 100, ("2026-12-12", "prawns"): 50,
+                    ("2026-12-09", "spinach"): 180, ("2026-12-12", "spinach"): 60}
+    assert main["prawns"]["grams_eaten"] == 100 and "note" not in main["prawns"]
 
 
 def _late_uses(plan):
     return sum(1 for i, d in enumerate(plan["days"]) for m in d["meals"] for it in m["items"]
-               if not SHOP[it["ingredient"]].freezable and out_of_date(it["ingredient"], i))
+               if not SHOP[it["ingredient"]].freezable and out_of_date(it["ingredient"], i + 1))
 
 
 def test_planner_puts_delicate_food_early(session, monkeypatch):

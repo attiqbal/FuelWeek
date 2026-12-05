@@ -54,7 +54,7 @@ INGREDIENTS: dict[str, Ingredient] = {
                   exclude=("broccolini",), label="broccoli"),
     "carrot": I([["carrot", "mature", "raw"], ["carrot", "raw"], ["carrot"]], "veg", 75, exclude=("juice", "cake"), label="carrot"),
     "spinach": I([["spinach", "english", "raw"], ["spinach", "raw"], ["spinach"]], "veg", 75,
-                 exclude=("silverbeet",), label="baby spinach"),
+                 exclude=("silverbeet",), label="English spinach"),
     "lettuce": I([["lettuce", "raw"], ["lettuce"]], "veg", 75, label="lettuce"),
     "tomato": I([["tomato", "common", "raw"], ["tomato", "raw"]], "veg", 75,
                 exclude=("paste", "sauce", "canned", "dried", "juice", "soup", "sun"), label="tomato"),

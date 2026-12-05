@@ -59,10 +59,10 @@ def test_full_flow(client):
 
     # shopping list for the week, from the stored plan
     shop = client.get(f"/plans/{plan['id']}/shopping", headers=tok).json()
-    assert shop["shop_date"] == "2026-12-07" and shop["main"]
+    assert shop["shop_date"] == "2026-12-06" and shop["main"]  # day before the plan starts
     assert all(it["text"] for a in shop["main"] for it in a["items"])
     later = client.get(f"/plans/{plan['id']}/shopping", headers=tok, params={"from_day": "2026-12-10"}).json()
-    assert later["shop_date"] == "2026-12-10"
+    assert later["first_day"] == "2026-12-10" and later["shop_date"] == "2026-12-09"
 
     # my week changed
     r = client.post(f"/plans/{plan['id']}/changes", headers=tok,
