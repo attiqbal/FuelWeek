@@ -365,3 +365,71 @@ def test_dried_legumes_have_no_can_size(session):
     it = sl.ListItem(kind="plan", extra=0, extra_texts=[])
     sl._fill(it, {**ln, "trip": "2026-12-06"}, ln["grams_eaten"] * ln["buy_factor"], "g")
     assert sl.line_text(it) == ln["text"] == "2 x 400 g can"
+
+
+# ------------------------------------------------------------------ bad input and races
+def test_bad_amounts_and_malformed_changes_get_a_message_not_a_crash(client):
+    tok = _user(client)
+    client.post("/plans", headers=tok, json={"start": MON.isoformat()})
+    lst = client.get("/lists/current", headers=tok, params={"week": MON.isoformat()}).json()
+    it = _items(lst)[0]
+    bad = [{"op_id": "x1", "type": "add", "text": "-5 kg chicken"},
+           {"op_id": "x2", "type": "add", "text": "0 milk"},
+           {"op_id": "x3", "type": "add", "text": "1e9 kg rice"},
+           {"op_id": "x4", "type": "add", "text": "500 kg rice"},
+           {"op_id": "x5", "type": "add", "text": "lemons", "trip": "2026-13-45"},
+           {"op_id": "x6", "type": "add", "text": "lemons", "trip": "2027-03-01"},
+           {"op_id": "x7", "type": "check", "item_id": "abc"},
+           {"op_id": "x8", "type": "price", "item_id": it["id"], "cents": "cheap"},
+           {"op_id": "x9", "type": "edit", "item_id": it["id"], "qty": {"a": 1}},
+           {"op_id": "x10", "type": "nonsense"},
+           {"op_id": "x11", "type": "price", "item_id": it["id"], "cents": -3},
+           {"op_id": "x12", "type": "check", "item_id": it["id"], "bought": "-2 kg"}]
+    r = _ops(client, tok, lst, *bad)
+    assert [x["ok"] for x in r["results"]] == [False] * 12, r["results"]
+    assert all(x["error"] for x in r["results"])
+    after = r["list"]
+    assert after["counts"]["total"] == lst["counts"]["total"] and after["counts"]["checked"] == 0
+    assert client.post(f"/lists/{lst['id']}/ops", headers=tok, json={"ops": ["not an object"]}).status_code == 422
+    # a number typed as the amount is fine: it's just text
+    ok = _ops(client, tok, lst, {"op_id": "y1", "type": "edit", "item_id": it["id"], "qty": 3})
+    assert ok["results"][0]["ok"] and next(i for i in _items(ok["list"]) if i["id"] == it["id"])["text"] == "3"
+
+
+def test_same_op_id_on_two_lists_is_two_changes(client):
+    a, b = _user(client), _user(client)
+    la = client.get("/lists/current", headers=a, params={"week": MON.isoformat()}).json()
+    lb = client.get("/lists/current", headers=b, params={"week": MON.isoformat()}).json()
+    ra = _ops(client, a, la, {"op_id": "same", "type": "add", "text": "lemons"})
+    rb = _ops(client, b, lb, {"op_id": "same", "type": "add", "text": "limes"})
+    assert not rb["results"][0].get("duplicate")
+    assert [i["label"] for i in _items(ra["list"])] == ["Lemons"]
+    assert [i["label"] for i in _items(rb["list"])] == ["Limes"]
+
+
+def test_simultaneous_first_opens_and_duplicate_sends(client):
+    from concurrent.futures import ThreadPoolExecutor
+    tok = _user(client)
+    client.post("/plans", headers=tok, json={"start": MON.isoformat()})
+    with ThreadPoolExecutor(8) as ex:
+        rs = list(ex.map(lambda _: client.get("/lists/current", headers=tok, params={"week": MON.isoformat()}),
+                         range(8)))
+    assert [r.status_code for r in rs] == [200] * 8, [r.text[:200] for r in rs if r.status_code != 200]
+    ids = {r.json()["id"] for r in rs}
+    assert len(ids) == 1
+    lst = rs[0].json()
+    n = len(_items(lst))
+    assert all(len(_items(r.json())) == n for r in rs)  # no doubled lines from parallel rebuilds
+    body = {"ops": [{"op_id": "dup", "type": "add", "text": "lemons"}]}
+    with ThreadPoolExecutor(8) as ex:
+        rs = list(ex.map(lambda _: client.post(f"/lists/{lst['id']}/ops", headers=tok, json=body), range(8)))
+    assert [r.status_code for r in rs] == [200] * 8, [r.text[:200] for r in rs if r.status_code != 200]
+    final = client.get("/lists/current", headers=tok, params={"week": MON.isoformat()}).json()
+    lemons = [i for i in _items(final) if i["label"] == "Lemons"]
+    assert len(lemons) == 1 and lemons[0]["text"] == ""  # added once, not 8 times
+
+
+def test_store_links_use_the_stores_own_encoding():
+    assert sl.links("brown rice") == {
+        "woolworths": "https://www.woolworths.com.au/shop/search/products?searchTerm=brown%20rice",
+        "coles": "https://www.coles.com.au/search/products?q=brown%20rice"}

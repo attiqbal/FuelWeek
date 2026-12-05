@@ -233,10 +233,12 @@ class Price(Base):
 
 
 class AppliedOp(Base):
-    """Client op ids already applied, so an offline queue can be replayed safely."""
-    __tablename__ = "applied_ops"
-    op_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    """Client op ids already applied to a list, so an offline queue can be replayed safely."""
+    __tablename__ = "applied_list_ops"
+    __table_args__ = (UniqueConstraint("list_id", "op_id"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     list_id: Mapped[int] = mapped_column(Integer, index=True)
+    op_id: Mapped[str] = mapped_column(String(64))
     at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 

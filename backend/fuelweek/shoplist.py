@@ -16,9 +16,10 @@ import math
 import re
 import secrets
 from datetime import date, datetime, timedelta
-from urllib.parse import quote_plus
+from urllib.parse import quote
 
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 
 from .db import (AppliedOp, Household, HouseholdMember, ListItem, PantryItem, PantryUse, Plan, Price,  # noqa: F401
                  ShoppingList, User)
@@ -261,12 +262,16 @@ def household_of(s, user: User) -> Household:
     m = s.get(HouseholdMember, user.id)
     if m:
         return s.get(Household, m.household_id)
-    h = Household(invite_code=_code(s), store="woolworths", aisle_orders={})
-    s.add(h)
-    s.flush()
-    s.add(HouseholdMember(user_id=user.id, household_id=h.id))
-    s.commit()
-    return h
+    try:
+        h = Household(invite_code=_code(s), store="woolworths", aisle_orders={})
+        s.add(h)
+        s.flush()
+        s.add(HouseholdMember(user_id=user.id, household_id=h.id))
+        s.commit()
+        return h
+    except IntegrityError:  # the same person's other request made it first
+        s.rollback()
+        return s.get(Household, s.get(HouseholdMember, user.id).household_id)
 
 
 def _code(s) -> str:
@@ -418,9 +423,14 @@ def get_list(s, h: Household, week_start: date, today: date | None = None) -> Sh
     lst = s.scalars(select(ShoppingList).where(ShoppingList.household_id == h.id,
                                                ShoppingList.week_start == week_start)).first()
     if not lst:
-        lst = ShoppingList(household_id=h.id, week_start=week_start, version=0, built_from={}, meta={})
-        s.add(lst)
-        s.flush()
+        try:
+            lst = ShoppingList(household_id=h.id, week_start=week_start, version=0, built_from={}, meta={})
+            s.add(lst)
+            s.commit()
+        except IntegrityError:  # another request opened this week's list at the same moment
+            s.rollback()
+            lst = s.scalars(select(ShoppingList).where(ShoppingList.household_id == h.id,
+                                                       ShoppingList.week_start == week_start)).one()
     if week_start + timedelta(days=7) <= today and lst.version:
         return lst
     plans = _plans_for(s, h, week_start)
@@ -431,6 +441,17 @@ def get_list(s, h: Household, week_start: date, today: date | None = None) -> Sh
 
 
 def rebuild(s, h: Household, lst: ShoppingList, plans: dict[int, Plan], sig: dict) -> None:
+    # Claim the list first: the UPDATE takes the write lock, so two requests can't rebuild at once.
+    # The loser sees the version moved, and uses the winner's list.
+    seen = lst.version or 0
+    s.commit()
+    got = s.execute(update(ShoppingList).where(ShoppingList.id == lst.id, ShoppingList.version == seen)
+                    .values(version=seen + 1)).rowcount
+    if not got:
+        s.rollback()
+        s.refresh(lst)
+        return
+    lst.version = seen  # set again below, after the rebuild
     days = sorted((d for p in plans.values() for d in p.body["days"]), key=lambda d: d["date"])
     have, staples = _have(s, h, lst.id)
     for u in s.scalars(select(PantryUse).where(PantryUse.list_id == lst.id)):
@@ -520,7 +541,7 @@ def _fill(it: ListItem, ln: dict, need: float, unit: str) -> None:
 
 # ------------------------------------------------------------------ JSON, text, links
 def links(search: str) -> dict:
-    return {k: STORES[k]["search"].format(q=quote_plus(search)) for k in ONLINE_STORES}
+    return {k: STORES[k]["search"].format(q=quote(search)) for k in ONLINE_STORES}
 
 
 def _prices(s, h: Household) -> dict[tuple[str, str], Price]:
@@ -640,8 +661,11 @@ def apply_ops(s, h: Household, lst: ShoppingList, ops: list[dict], user_id: int 
               today: date | None = None) -> list[dict]:
     results = []
     for op in ops:
-        oid = str(op.get("op_id") or "")
-        if oid and s.get(AppliedOp, oid):
+        if not isinstance(op, dict):
+            results.append({"op_id": None, "ok": False, "error": "Each change must be an object."})
+            continue
+        oid = str(op.get("op_id") or "")[:64]
+        if oid and s.scalars(select(AppliedOp).where(AppliedOp.list_id == lst.id, AppliedOp.op_id == oid)).first():
             results.append({"op_id": oid, "ok": True, "duplicate": True})
             continue
         try:
@@ -654,13 +678,37 @@ def apply_ops(s, h: Household, lst: ShoppingList, ops: list[dict], user_id: int 
             s.add(AppliedOp(op_id=oid, list_id=lst.id))
         lst.version = (lst.version or 0) + 1
         lst.updated_at = datetime.utcnow()
-        s.commit()
+        try:
+            s.commit()
+        except IntegrityError:  # the same op arrived twice at once: the other copy was applied
+            s.rollback()
+            s.refresh(lst)
+            ok = {"op_id": oid, "ok": True, "duplicate": True}
         results.append(ok)
     return results
 
 
+MAX_QTY = {"g": 100_000, "mL": 100_000, "item": 1000}  # 100 kg, 100 L, 1000 items
+
+
+def _str(op: dict, key: str, limit: int = 120) -> str:
+    v = op.get(key)
+    if v is None:
+        return ""
+    if not isinstance(v, (str, int, float)) or isinstance(v, bool):
+        raise OpError(f"'{key}' must be text.")
+    v = str(v).strip()
+    if len(v) > limit:
+        raise OpError(f"'{key}' is too long.")
+    return v
+
+
 def _item(s, lst: ShoppingList, item_id) -> ListItem:
-    it = s.get(ListItem, int(item_id or 0))
+    try:
+        n = int(item_id)
+    except (TypeError, ValueError):
+        raise OpError("That item isn't on this list any more.")
+    it = s.get(ListItem, n)
     if not it or it.list_id != lst.id:
         raise OpError("That item isn't on this list any more.")
     return it
@@ -675,7 +723,7 @@ def _apply(s, h, lst, op, user_id, today):
             it.checked, it.checked_by, it.checked_at = True, user_id, datetime.utcnow()
             it.bought_need = (it.need or 0) + (it.extra or 0)
             if op.get("bought"):
-                return _leftover(s, h, lst, it, op["bought"])
+                return _leftover(s, h, lst, it, _str(op, "bought", 40))
         elif not want and it.checked:
             it.checked, it.checked_by, it.checked_at, it.bought_need = False, None, None, None
             for p in s.scalars(select(PantryItem).where(PantryItem.from_item_id == it.id)):
@@ -687,21 +735,28 @@ def _apply(s, h, lst, op, user_id, today):
                 s.delete(it)
         return None
     if kind == "add":
-        return {"item_id": add_item(s, h, lst, str(op.get("text") or ""), user_id, op.get("trip")).id}
+        trip = _str(op, "trip", 10) or None
+        if trip:
+            try:
+                d = date.fromisoformat(trip)
+            except ValueError:
+                raise OpError("That shop date isn't a date.")
+            if not (lst.week_start - timedelta(days=1) <= d <= lst.week_start + timedelta(days=6)):
+                raise OpError("That shop date isn't in this list's week.")
+        return {"item_id": add_item(s, h, lst, _str(op, "text"), user_id, trip).id}
     if kind == "edit":
         it = _item(s, lst, op.get("item_id"))
         if "qty" in op:
-            q = (op.get("qty") or "").strip()
-            it.qty_override = q or None
+            it.qty_override = _str(op, "qty", 80) or None
         if "note" in op:
-            it.user_note = (op.get("note") or "").strip() or None
+            it.user_note = _str(op, "note", 300) or None
         if "aisle" in op:
-            a = op.get("aisle")
+            a = _str(op, "aisle", 40)
             if a and a not in ALL_AISLES:
                 raise OpError("Unknown aisle")
             it.user_aisle = a or None
-        if "label" in op and it.kind == "own" and (op.get("label") or "").strip():
-            it.label = op["label"].strip()
+        if "label" in op and it.kind == "own" and _str(op, "label"):
+            it.label = _str(op, "label")
             it.search = it.label
         return None
     if kind in ("remove", "restore"):
@@ -724,10 +779,15 @@ def _apply(s, h, lst, op, user_id, today):
         return None
     if kind == "price":
         it = _item(s, lst, op.get("item_id"))
-        cents = op.get("cents")
-        if cents is None or float(cents) < 0 or float(cents) > 100000:
+        try:
+            cents = float(op.get("cents"))
+        except (TypeError, ValueError):
+            cents = -1
+        if not (0 <= cents <= 100000) or cents != cents:
             raise OpError("Enter the price in cents, 0 to 100000.")
-        store = op.get("store") or h.store
+        store = _str(op, "store", 32) or h.store
+        if store not in STORES:
+            raise OpError("Unknown store")
         key = _price_key(it)
         if it.qty_override:
             unit, q = "item", 1.0
@@ -767,7 +827,7 @@ def _existing(s, h, ing) -> float:
 def _leftover(s, h, lst, it: ListItem, bought_text: str) -> dict:
     """Ticked with what was actually bought ('1 kg'): what the week won't use goes in the
     pantry for next week, if it keeps that long."""
-    e = parse_entry(bought_text if re.search(r"[a-z]", bought_text.lower()) else bought_text + " " + it.unit)
+    e = _checked_entry(bought_text if re.search(r"[a-z]", bought_text.lower()) else bought_text + " " + it.unit)
     if not it.ingredient:
         return {"leftover": None}
     amt = to_ing_unit(it.ingredient, e["qty"], e["unit"])
@@ -787,12 +847,27 @@ def _leftover(s, h, lst, it: ListItem, bought_text: str) -> dict:
     return {"leftover": {"pantry_id": p.id, "text": fmt_amount(spare, it.unit)}}
 
 
+def _checked_entry(text: str) -> dict:
+    """parse_entry, refusing amounts nobody buys: zero, negative or absurd."""
+    if re.search(r"(^|\s)-\s*\d", text):
+        raise OpError("Amounts can't be negative.")
+    e = parse_entry(text)
+    if e["qty"] is not None:
+        if not (e["qty"] > 0):
+            raise OpError("Amounts have to be more than zero.")
+        if e["qty"] > MAX_QTY[e["unit"] or "item"]:
+            raise OpError("That amount is too big for one shop.")
+    if re.search(r"\d[eE]\d", text):
+        raise OpError("Couldn't read that amount.")
+    return e
+
+
 def add_item(s, h: Household, lst: ShoppingList, text: str, user_id: int | None, trip: str | None = None) -> ListItem:
     if not text.strip():
         raise OpError("Type what to add, like '2 L milk' or 'dishwashing liquid'.")
     if len(text) > 120:
         raise OpError("That's a bit long for one item.")
-    e = parse_entry(text)
+    e = _checked_entry(text)
     items = s.scalars(select(ListItem).where(ListItem.list_id == lst.id)).all()
     shop_date = (lst.meta or {}).get("shop_date") or (lst.week_start - timedelta(days=1)).isoformat()
     trip = trip or shop_date
