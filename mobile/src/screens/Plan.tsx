@@ -18,6 +18,8 @@ export default function Plan() {
   const [open, setOpen] = useState<string | null>(null);
   const [changeDay, setChangeDay] = useState<string | null>(null);
   const [kind, setKind] = useState('eating_out');
+  const [shop, setShop] = useState<any>(null);
+  const [got, setGot] = useState<Record<string, boolean>>({});
   const start = mondayOf();
 
   async function load() {
@@ -32,7 +34,7 @@ export default function Plan() {
 
   async function run(fn: () => Promise<any>) {
     setBusy(true); setError(null);
-    try { setPlan(await fn()); } catch (e: any) { setError(e.message); }
+    try { setPlan(await fn()); setShop(null); } catch (e: any) { setError(e.message); }
     setBusy(false);
   }
 
@@ -69,6 +71,43 @@ export default function Plan() {
               {plan.diff.map((d: any) => (
                 <Sub key={d.date}>{d.date}: {d.before?.kcal} → {d.after.kcal} kcal. {d.meals_after.join(', ')}</Sub>
               ))}
+            </Card>
+          )}
+          <Btn testID="shopping" kind="ghost" title={shop ? 'Hide shopping list' : 'Shopping list'} onPress={async () => {
+            if (shop) { setShop(null); return; }
+            try { setShop(await api(`/plans/${plan.id}/shopping`)); } catch (e: any) { setError(e.message); }
+          }} />
+          {shop && (
+            <Card>
+              <H>Shop on {shop.shop_date}</H>
+              <Sub>Grouped by aisle. Quickest-to-spoil food is planned early in the week.</Sub>
+              {shop.main.map((a: any) => (
+                <View key={a.aisle} style={{ marginTop: 8 }}>
+                  <Text style={{ fontWeight: '700', color: C.ink }}>{a.aisle}</Text>
+                  {a.items.map((it: any) => {
+                    const k = `main-${it.ingredient}`;
+                    return (
+                      <Text key={k} onPress={() => setGot({ ...got, [k]: !got[k] })} style={{ color: got[k] ? C.sub : C.ink, textDecorationLine: got[k] ? 'line-through' : 'none', marginTop: 3 }}>
+                        {got[k] ? '☑' : '☐'} {it.label}: {it.text}{it.note ? ` (${it.note})` : ''}
+                      </Text>
+                    );
+                  })}
+                </View>
+              ))}
+              {shop.top_ups.map((t: any) => (
+                <View key={t.date} style={{ marginTop: 10 }}>
+                  <Text style={{ fontWeight: '700', color: C.warn }}>Top-up shop on {t.date}</Text>
+                  {t.items.map((it: any) => {
+                    const k = `${t.date}-${it.ingredient}`;
+                    return (
+                      <Text key={k} onPress={() => setGot({ ...got, [k]: !got[k] })} style={{ color: got[k] ? C.sub : C.ink, textDecorationLine: got[k] ? 'line-through' : 'none', marginTop: 3 }}>
+                        {got[k] ? '☑' : '☐'} {it.label}: {it.text}
+                      </Text>
+                    );
+                  })}
+                </View>
+              ))}
+              {shop.notes.map((n: string) => <Sub key={n} style={{ marginTop: 6 }}>{n}</Sub>)}
             </Card>
           )}
           {plan.days.map((d: any) => (

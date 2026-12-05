@@ -16,6 +16,7 @@ from .nutrition import FoodTable
 from .recipes import RECIPES, Recipe
 from .rules import (DRAFT_NOTE, ENERGY_FLOOR, KJ_PER_KCAL, Profile, banned_words, daily_targets,
                     energy_display, referral, REFERRAL_MESSAGE)
+from .shopping import freshness_penalty, shopping_list
 from .weather import day_weather
 
 WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
@@ -59,7 +60,10 @@ class _Base:
         return self.cache[r.id]
 
 
-def _day_score(meals, base, tgt, budget_kcal, uses) -> tuple[float, float]:
+FRESHNESS_WEIGHT = 1.0  # per ingredient that won't keep from the main shop to this day
+
+
+def _day_score(meals, base, tgt, budget_kcal, uses, day_index=0) -> tuple[float, float]:
     kcal = sum(base(r)["totals"]["kcal"] for r in meals)
     scale = min(max(budget_kcal / kcal, 0.7), 1.6) if kcal else 1
     prot = sum(base(r)["totals"]["protein_g"] for r in meals) * scale
@@ -77,12 +81,14 @@ def _day_score(meals, base, tgt, budget_kcal, uses) -> tuple[float, float]:
             serves[g] = serves.get(g, 0) + v * scale
     s += sum(max(0, t - serves.get(g, 0)) for g, t in tgt["serves"].items()) * 2.5
     s += sum(uses.get(r.id, 0) for r in meals) * 1.5
+    # freshness ladder: delicate foods early in the week, sturdy ones later
+    s += sum(freshness_penalty(r.items, day_index) for r in meals) * FRESHNESS_WEIGHT
     if scale in (0.7, 1.6):
         s += 3
     return s, scale
 
 
-def _plan_day(rng, pool, base, p, d, tgt, weather, change, uses, restarts_per_day=6):
+def _plan_day(rng, pool, base, p, d, tgt, weather, change, uses, restarts_per_day=6, day_index=0):
     hot = bool(weather and weather.get("max_c") is not None and weather["max_c"] >= HOT_C)
     eating_out = change.get("eating_out", False)
     slots = ["breakfast", "lunch"] + ([] if eating_out else ["dinner"]) + ["snack"]
@@ -104,7 +110,7 @@ def _plan_day(rng, pool, base, p, d, tgt, weather, change, uses, restarts_per_da
     for _ in range(restarts_per_day):
         # random start, then hill-climb: swap one slot at a time while the score improves
         meals = [rng.choice(options(slot)) for slot in slots]
-        score, scale = _day_score(meals, base, tgt, budget, uses)
+        score, scale = _day_score(meals, base, tgt, budget, uses, day_index)
         improved = True
         while improved:
             improved = False
@@ -113,7 +119,7 @@ def _plan_day(rng, pool, base, p, d, tgt, weather, change, uses, restarts_per_da
                     if r is meals[i] or r in meals:
                         continue
                     trial = meals[:i] + [r] + meals[i + 1:]
-                    sc, scl = _day_score(trial, base, tgt, budget, uses)
+                    sc, scl = _day_score(trial, base, tgt, budget, uses, day_index)
                     if sc < score - 1e-9:
                         meals, score, scale, improved = trial, sc, scl, True
         if best is None or score < best[0]:
@@ -151,11 +157,14 @@ def generate_week(session, profile: dict | Profile, start: date, forecast: dict 
             for m in day["meals"]:
                 uses[m["recipe_id"]] = uses.get(m["recipe_id"], 0) + 1
         picks, total = [], 0.0
+        # the shop happens on the first day that is being (re)planned
+        shop_day = next((m[0] for m in days_meta if m[0].isoformat() not in keep), start)
         for d, wd, ch, minutes, tgt, w in days_meta:
             if d.isoformat() in keep:
                 picks.append(None)
                 continue
-            (score, scale, meals), hot, eating_out, slots = _plan_day(rng, pool, base, p, d, tgt, w, ch, uses)
+            (score, scale, meals), hot, eating_out, slots = _plan_day(
+                rng, pool, base, p, d, tgt, w, ch, uses, day_index=(d - shop_day).days)
             for r in meals:
                 uses[r.id] = uses.get(r.id, 0) + 1
             picks.append((meals, scale, hot, eating_out, slots))
@@ -195,6 +204,8 @@ def generate_week(session, profile: dict | Profile, start: date, forecast: dict 
                      "each ingredient shows its AFCD food key."]
     if p.pattern == "halal":
         plan["notes"].append("Choose halal-certified meat and chicken.")
+    first_new = next((d["date"] for d in days if d["date"] not in keep), plan["start"])
+    plan["shopping"] = shopping_list(plan, first_new)
     plan["checks"] = check_plan(plan, p)
     adg = next(c for c in plan["checks"] if c["check"].startswith("ADG"))
     if not adg["ok"]:

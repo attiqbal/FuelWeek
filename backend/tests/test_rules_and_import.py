@@ -40,7 +40,9 @@ def test_targets_deficit_floor_and_protein():
     maint = bmr(p) * 1.375
     assert t["kcal"] == round((maint - 550) / 10) * 10
     lo, hi = t["protein_g"]
-    assert lo >= round(1.2 * 72) - 1 and hi <= 1.6 * 72
+    ref = t["protein_ref_kg"]  # BMI 26.1: adjusted weight, a little under 72 kg
+    assert 69 < ref < 70
+    assert lo >= round(1.2 * ref) - 1 and hi <= 1.6 * ref
     small = Profile.from_dict({**PROFILE, "weight_kg": 48, "height_cm": 150, "age": 60})
     assert daily_targets(small)["kcal"] == 1200 and daily_targets(small)["energy_floor_applied"]
     assert daily_targets(p, 60)["kcal"] - t["kcal"] == pytest.approx(230, abs=10)
@@ -121,3 +123,15 @@ def test_fetch_survives_a_dead_link(tmp_path, monkeypatch):
 
     monkeypatch.setattr(di.httpx, "Client", lambda **k: real(transport=httpx.MockTransport(handler), **k))
     assert {p.split("/")[-1] for p in di.fetch(str(tmp_path))} == {"AFCD ok.xlsx"}
+
+
+def test_protein_uses_adjusted_weight_above_bmi_25():
+    from fuelweek.rules import protein_ref_weight
+    lean = Profile.from_dict({**PROFILE, "weight_kg": 60})  # BMI 21.8: scale weight
+    assert protein_ref_weight(lean) == 60
+    big = Profile.from_dict({**PROFILE, "weight_kg": 110, "height_cm": 166})  # BMI 39.9
+    ideal = 25 * 1.66 ** 2
+    assert protein_ref_weight(big) == pytest.approx(ideal + 0.25 * (110 - ideal))
+    lo, hi = daily_targets(big)["protein_g"]
+    assert lo < 1.2 * 110 * 0.75  # well below the 132 g scale-weight figure
+    assert lo >= round(1.2 * protein_ref_weight(big)) - 1

@@ -57,6 +57,13 @@ def test_full_flow(client):
     assert {c["check"] for c in plan["checks"] if not c["ok"]} <= {"ADG food group serves met on average across the week"}
     assert plan["days"][3]["hot"]
 
+    # shopping list for the week, from the stored plan
+    shop = client.get(f"/plans/{plan['id']}/shopping", headers=tok).json()
+    assert shop["shop_date"] == "2026-12-07" and shop["main"]
+    assert all(it["text"] for a in shop["main"] for it in a["items"])
+    later = client.get(f"/plans/{plan['id']}/shopping", headers=tok, params={"from_day": "2026-12-10"}).json()
+    assert later["shop_date"] == "2026-12-10"
+
     # my week changed
     r = client.post(f"/plans/{plan['id']}/changes", headers=tok,
                     json={"day": "2026-12-09", "kind": "eating_out"}).json()
