@@ -12,9 +12,10 @@ Accredited Practising Dietitian (APD)**.
 | `backend/fuelweek/ingredients.py`, `recipes.py` | 48 planner ingredients, each resolved to a real AFCD food key at import; 36 meals | AFCD |
 | `backend/fuelweek/rules.py` | Dietitian rules: Mifflin-St Jeor, deficit, floors, protein, NRV fluids, ADG serves, referral, banned words | `dietitian-rules/SKILL.md` |
 | `backend/fuelweek/planner.py` | Weekly plan search (hill-climbing over meal combinations), mid-week re-planning, rule checks | |
+| `backend/fuelweek/shopping.py` | Weekly shopping list: merged by ingredient, grouped by aisle, as-bought amounts, top-up shops for food that won't keep, grouped into the fewest trips | Ideas from MIT-licensed cooklang-skills and nutrition-coach-skill (no code or data copied) |
 | `backend/fuelweek/barcode.py` | Barcode lookup: label first, Open Food Facts as unverified fallback | `openfoodfacts` Python SDK |
 | `backend/fuelweek/weather.py` | 16-day forecast and geocoding | Open-Meteo (no key) |
-| `backend/fuelweek/api.py` | HTTP API: users, tracking, barcode, nudges, plans (Plus) | FastAPI, SQLAlchemy, SQLite (Postgres via `DATABASE_URL`) |
+| `backend/fuelweek/api.py` | HTTP API: users, tracking, barcode, nudges, plans and shopping list (Plus) | FastAPI, SQLAlchemy, SQLite (Postgres via `DATABASE_URL`) |
 | `mobile/` | iOS/Android/web app: setup, Today, Plan, Track (search + camera barcode scan), Profile | Expo SDK 58, expo-camera |
 
 ## Run it (macOS)

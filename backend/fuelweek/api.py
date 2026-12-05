@@ -17,6 +17,7 @@ from .db import Food, IngredientMap, LogEntry, Measure, Plan, Product, User, ses
 from .nudges import nudges_for
 from .nutrition import per_grams
 from .planner import ReferralRequired, generate_week
+from .shopping import shopping_list
 from .rules import (APD_FIND, REFERRAL_MESSAGE, Profile, daily_targets, energy_display, referral)
 
 app = FastAPI(title="Fuelweek API", version="0.1.0")
@@ -314,6 +315,20 @@ def current_plan(day: date, u: User = Depends(current_user), s=Depends(get_sessi
     if not row:
         raise HTTPException(404, "No plan for this week yet")
     return {"id": row.id, **row.body}
+
+
+@app.get("/plans/{plan_id}/shopping")
+def plan_shopping(plan_id: int, from_day: date | None = None, u: User = Depends(current_user),
+                  s=Depends(get_session)):
+    """Shopping list for a plan: one main shop grouped by aisle, freshest-spoiling first, plus
+    dated top-up shops for fresh food that won't keep. from_day = shop from this day on."""
+    _require_plus(u)
+    row = s.get(Plan, plan_id)
+    if not row or row.user_id != u.id:
+        raise HTTPException(404, "Not found")
+    if from_day is None and "shopping" in row.body:
+        return row.body["shopping"]
+    return shopping_list(row.body, from_day.isoformat() if from_day else None)
 
 
 class ChangeIn(BaseModel):

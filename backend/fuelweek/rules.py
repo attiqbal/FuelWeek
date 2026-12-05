@@ -112,6 +112,19 @@ def bmr(p: Profile) -> float:
     return base + (5 if p.sex == "male" else -161)
 
 
+def protein_ref_weight(p: Profile) -> float:
+    """Weight that protein targets are worked out on. [APD]
+
+    Above a BMI of 25, use an adjusted weight: the weight at BMI 25 plus a quarter of the
+    weight above it. Extra body fat adds little to protein needs, and scale weight gives
+    targets that don't fit inside the energy budget.
+    """
+    ideal = 25 * (p.height_cm / 100) ** 2
+    if p.weight_kg <= ideal:
+        return p.weight_kg
+    return ideal + 0.25 * (p.weight_kg - ideal)
+
+
 def training_kcal(minutes: float) -> float:
     return minutes * TRAINING_KCAL_PER_MIN
 
@@ -129,12 +142,14 @@ def daily_targets(p: Profile, training_minutes: float = 0) -> dict:
     kcal = max(kcal, floor)
     kcal += training_kcal(training_minutes)
     # Protein: RDI, or 1.2-1.6 g/kg when losing weight or active; cap 2.0 g/kg.
-    rdi = (0.84 if p.sex == "male" else 0.75) * p.weight_kg
+    # All per-kg figures use the adjusted weight above BMI 25 (protein_ref_weight). [APD]
+    ref = protein_ref_weight(p)
+    rdi = (0.84 if p.sex == "male" else 0.75) * ref
     if p.goal in ("lose", "gain") or p.activity in ("moderate", "active") or training_minutes:
-        lo, hi = 1.2 * p.weight_kg, 1.6 * p.weight_kg
+        lo, hi = 1.2 * ref, 1.6 * ref
     else:
-        lo, hi = rdi, 1.2 * p.weight_kg
-    hi = min(hi, 2.0 * p.weight_kg)
+        lo, hi = rdi, 1.2 * ref
+    hi = min(hi, 2.0 * ref)
     # Keep protein inside 15-25% of energy.
     lo = max(lo, 0.15 * kcal / 4)
     hi = min(hi, 0.25 * kcal / 4)
@@ -149,6 +164,7 @@ def daily_targets(p: Profile, training_minutes: float = 0) -> dict:
         "energy_floor_applied": floored,
         "protein_g": [round(lo), round(hi)],
         "protein_rdi_g": round(rdi),
+        "protein_ref_kg": round(ref, 1),
         "fat_pct": [20, 35], "carb_pct": [45, 65], "sat_fat_pct_max": 10,
         "fibre_g": FIBRE_G[p.sex], "sodium_mg_max": SODIUM_MG,
         "serves": ADG_SERVES[p.sex],

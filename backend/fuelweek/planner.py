@@ -16,6 +16,7 @@ from .nutrition import FoodTable
 from .recipes import RECIPES, Recipe
 from .rules import (DRAFT_NOTE, ENERGY_FLOOR, KJ_PER_KCAL, Profile, banned_words, daily_targets,
                     energy_display, referral, REFERRAL_MESSAGE)
+from .shopping import shopping_list
 from .weather import day_weather
 
 WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
@@ -195,6 +196,8 @@ def generate_week(session, profile: dict | Profile, start: date, forecast: dict 
                      "each ingredient shows its AFCD food key."]
     if p.pattern == "halal":
         plan["notes"].append("Choose halal-certified meat and chicken.")
+    first_new = next((d["date"] for d in days if d["date"] not in keep), plan["start"])
+    plan["shopping"] = shopping_list(plan, first_new)
     plan["checks"] = check_plan(plan, p)
     adg = next(c for c in plan["checks"] if c["check"].startswith("ADG"))
     if not adg["ok"]:
