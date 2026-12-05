@@ -20,8 +20,13 @@ function makeSync(week: string) {
 async function shareText(message: string, title: string) {
   if (Platform.OS === 'web') {
     const nav: any = (globalThis as any).navigator;
-    if (nav?.share) { try { await nav.share({ title, text: message }); return 'Shared.'; } catch { /* cancelled */ } }
-    if (nav?.clipboard) { await nav.clipboard.writeText(message); return 'Copied. Paste it anywhere.'; }
+    // Copy first: it never blocks. A phone browser also gets its share sheet.
+    if (nav?.clipboard) {
+      await nav.clipboard.writeText(message);
+      if (nav.share && nav.maxTouchPoints > 0) nav.share({ title, text: message }).catch(() => {});
+      return 'Copied. Paste it anywhere.';
+    }
+    if (nav?.share) { try { await nav.share({ title, text: message }); return 'Shared.'; } catch { return null; } }
     return 'Sharing is not available in this browser.';
   }
   await Share.share({ message, title });

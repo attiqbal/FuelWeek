@@ -349,3 +349,19 @@ def test_aisle_order_per_store(client):
     h = client.put("/household", headers=tok, json={"store": "coles"}).json()
     assert h["aisles"][0] == "Fruit and veg"  # coles still has the default order
     assert client.put("/household", headers=tok, json={"aisles": ["Moon"]}).status_code == 422
+
+
+def test_dried_legumes_have_no_can_size(session):
+    """Real AFCD resolves lentils to dried: the list must say grams dried, never '1 x None'."""
+    plan = {"days": [{"date": "2026-12-07", "meals": [{"name": "dal", "items": [
+        {"ingredient": "lentils", "grams": 350, "afcd_name": "Lentil, dried, boiled, drained"}]}]}]}
+    ln = shopping_list(plan)["main"][0]["items"][0]
+    it = sl.ListItem(kind="plan", extra=0, extra_texts=[])
+    sl._fill(it, {**ln, "trip": "2026-12-06"}, ln["grams_eaten"] * ln["buy_factor"], "g")
+    assert sl.line_text(it) == "about 140 g dried" and it.pack_g is None
+    canned = {"days": [{"date": "2026-12-07", "meals": [{"name": "x", "items": [
+        {"ingredient": "lentils", "grams": 300, "afcd_name": "Lentil, canned, drained"}]}]}]}
+    ln = shopping_list(canned)["main"][0]["items"][0]
+    it = sl.ListItem(kind="plan", extra=0, extra_texts=[])
+    sl._fill(it, {**ln, "trip": "2026-12-06"}, ln["grams_eaten"] * ln["buy_factor"], "g")
+    assert sl.line_text(it) == ln["text"] == "2 x 400 g can"

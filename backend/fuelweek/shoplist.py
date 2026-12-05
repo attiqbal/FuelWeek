@@ -507,8 +507,9 @@ def _fill(it: ListItem, ln: dict, need: float, unit: str) -> None:
     sh = SHOP[ing]
     it.label, it.aisle, it.search = ln["label"], ln["aisle"], ln.get("search") or search_term(ing)
     it.unit, it.need = unit, round(need, 1)
-    it.pack_g = sh.pack_g if (sh.pack_g and unit != "item") else None
-    it.pack_name = ln.get("pack") if ln.get("pack") else None
+    # pack size only when the plan line is sold in packs: dried lentils have no can size
+    it.pack_g = sh.pack_g if (ln.get("pack") and sh.pack_g and unit != "item") else None
+    it.pack_name = ln.get("pack") or None
     it.meals, it.last_used, it.note = ln["meals"], ln["last_used"], ln.get("note")
     it.keeps_days = ln.get("keeps_days")
     it.text = ln["text"]
