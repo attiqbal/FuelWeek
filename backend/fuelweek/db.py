@@ -43,6 +43,7 @@ class Measure(Base):
     __tablename__ = "measures"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     ausnut_code: Mapped[str] = mapped_column(String(32), index=True)
+    food_key: Mapped[str] = mapped_column(String(32), index=True)  # Public Food Key, shared with AFCD
     food_name: Mapped[str] = mapped_column(String(300), index=True)
     description: Mapped[str] = mapped_column(String(300))
     grams: Mapped[float] = mapped_column(Float)

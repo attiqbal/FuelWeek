@@ -65,8 +65,12 @@ def fetch(dest: str = RAW) -> list[str]:
                 name = re.sub(r"[^A-Za-z0-9._ -]", "_", httpx.URL(link).path.split("/")[-1])
                 name = name.replace("%20", " ")
                 path = os.path.join(dest, name)
-                r = client.get(link)
-                r.raise_for_status()
+                try:
+                    r = client.get(link)
+                    r.raise_for_status()
+                except httpx.HTTPError as e:  # FSANZ pages list some dead files; `load` checks for what we need
+                    print(f"skipped {name}: {e.__class__.__name__} {getattr(getattr(e, 'response', None), 'status_code', '')}")
+                    continue
                 with open(path, "wb") as fh:
                     fh.write(r.content)
                 saved.append(path)
@@ -160,6 +164,7 @@ def parse_afcd(path: str) -> list[dict]:
 
 # ---------------------------------------------------------------- parse AUSNUT measures
 def parse_ausnut_measures(path: str) -> list[dict]:
+    """Serving weights: columns Survey ID, Public food key, Food name, Quantity, Descriptor 1-4, Gram amount."""
     wb = load_workbook(path, read_only=True, data_only=True)
     out = []
     for ws in wb.worksheets:
@@ -170,24 +175,24 @@ def parse_ausnut_measures(path: str) -> list[dict]:
             if row is None:
                 break
             h = [_norm(x) for x in row]
-            if any("measure" in x for x in h) and any("weight" in x or "(g)" in x for x in h):
+            if "public food key" in h and "gram amount" in h:
                 header = h
                 break
         if not header:
             continue
-        code = next((i for i, h in enumerate(header) if "food id" in h or "food code" in h), None)
-        name = next((i for i, h in enumerate(header) if "food name" in h or h == "food description"), None)
-        desc = next((i for i, h in enumerate(header) if "measure" in h and "description" in h), None)
-        if desc is None:
-            desc = next((i for i, h in enumerate(header) if "measure" in h), None)
-        grams = next((i for i, h in enumerate(header) if "weight" in h or h.endswith("(g)")), None)
-        if None in (code, name, desc, grams):
-            continue
+        code, key, name = (header.index(c) for c in ("survey id", "public food key", "food name"))
+        qty, grams = header.index("quantity"), header.index("gram amount")
+        descs = [i for i, h in enumerate(header) if h.startswith("descriptor")]
         for row in rows:
-            if not row or row[code] in (None, "") or _num(row[grams]) is None:
+            if not row or row[key] in (None, "") or not _num(row[grams]):
                 continue
-            out.append({"ausnut_code": str(row[code]), "food_name": str(row[name]),
-                        "description": str(row[desc]), "grams": _num(row[grams])})
+            words = [str(row[i]).strip() for i in descs if row[i] not in (None, "")]
+            if not words or words[0].lower() == "density":  # density rows are g per mL, not a serving
+                continue
+            out.append({"ausnut_code": str(row[code]), "food_key": str(row[key]).strip(),
+                        "food_name": str(row[name]).strip(),
+                        "description": f"{row[qty] if row[qty] is not None else 1} {', '.join(words)}",
+                        "grams": round(_num(row[grams]), 1)})
     return out
 
 
@@ -196,6 +201,8 @@ def _classify(path: str) -> str | None:
     low = os.path.basename(path).lower()
     if "measure" in low:
         return "measures"
+    if "ausnut" in low:  # survey foods: also have a Public Food Key table, but they are not AFCD
+        return None
     if "nutrient" in low or "afcd" in low or "release" in low:
         return "afcd"
     return None
@@ -210,7 +217,7 @@ def load(raw: str = RAW, db_url: str | None = None) -> dict:
         kind = _classify(f)
         if kind == "measures":
             measures += parse_ausnut_measures(f)
-        else:
+        elif kind == "afcd":
             got = parse_afcd(f)
             if got and len(got) > len(foods):
                 foods = got  # the nutrient file is the one with a full Public Food Key table

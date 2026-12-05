@@ -133,12 +133,9 @@ def food_detail(key: str, s=Depends(get_session)):
     f = s.get(Food, key)
     if not f:
         raise HTTPException(404, "Not in AFCD")
-    words = [w for w in f.name.lower().replace(",", " ").split() if len(w) > 3][:2]
-    measures = []
-    if words:
-        stmt = select(Measure).where(*[func.lower(Measure.food_name).like(f"%{w}%") for w in words]).limit(8)
-        measures = [{"description": m.description, "grams": m.grams, "source": "AUSNUT 2023"}
-                    for m in s.scalars(stmt)]
+    stmt = select(Measure).where(Measure.food_key == f.key).order_by(Measure.id).limit(8)
+    measures = [{"description": m.description, "grams": m.grams, "source": "AUSNUT 2023"}
+                for m in s.scalars(stmt)]
     return {"key": f.key, "name": f.name, "per": f.per, "classification": f.classification,
             "per_100": per_grams(f, 100), "energy": energy_display(f.energy_kj or 0),
             "measures": measures, "source": "AFCD (FSANZ)"}

@@ -64,3 +64,60 @@ def test_referral_rules():
 def test_banned_words():
     assert banned_words("Try this detox water to cleanse") == ["cleanse", "detox"]
     assert banned_words("Infused water: refreshing and helps you drink more") == []
+
+
+# ---- real FSANZ layouts seen in AFCD Release 3 / AUSNUT 2023 (values are test values)
+def _measures_book(path):
+    from openpyxl import Workbook
+    wb = Workbook()
+    wb.active.title = "Contents"
+    wb.active.append(["Measure ID", "A numeric code for the food measure (g)"])
+    ws = wb.create_sheet("AUSNUT 2023")
+    ws.append(["AUSNUT 2023 - Food measures"])
+    ws.append([])
+    ws.append(["Survey ID", "Public food key", "Food name", "Measure ID", "Quantity", "Descriptor 1 ",
+               "Descriptor 2", "Descriptor 3", "Descriptor 4 ", "Gram amount", "Volume"])
+    ws.append([16502001, "T023", "Banana, cavendish, peeled, raw", 1, 1, "density", "sliced", None, None, 0.6, 1])
+    ws.append([16502001, "T023", "Banana, cavendish, peeled, raw", 2, 1, "banana", "large", None, None, 145, 0])
+    wb.save(path)
+
+
+def test_ausnut_measures_real_layout(tmp_path):
+    from fuelweek.data_import import parse_ausnut_measures
+    path = tmp_path / "AUSNUT 2023 - Food measures.xlsx"
+    _measures_book(path)
+    assert parse_ausnut_measures(str(path)) == [
+        {"ausnut_code": "16502001", "food_key": "T023", "food_name": "Banana, cavendish, peeled, raw",
+         "description": "1 banana, large", "grams": 145.0}]  # density rows are g/mL, not a serving
+
+
+def test_ausnut_nutrient_file_never_replaces_afcd(tmp_path):
+    from openpyxl import Workbook
+    from fuelweek.data_import import load
+    make_afcd_workbook(tmp_path / "AFCD Release 3 - Nutrient profiles.xlsx")
+    _measures_book(tmp_path / "AUSNUT 2023 - Food measures.xlsx")
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Survey ID", "Public food key", "Derivation", "Food name", "Energy with dietary fibre (kJ)",
+               "Protein (g)"])
+    for i in range(200):  # more rows than AFCD
+        ws.append([i, f"A{i}", "Recipe", f"Survey food {i}", 100, 1])
+    wb.save(tmp_path / "AUSNUT 2023 - Food nutrient profiles.xlsx")
+    report = load(str(tmp_path), f"sqlite:///{tmp_path / 't.db'}")
+    assert report["foods"] == 49 and report["measures"] == 1
+
+
+def test_fetch_survives_a_dead_link(tmp_path, monkeypatch):
+    import httpx
+    from fuelweek import data_import as di
+    real = httpx.Client
+
+    def handler(req):
+        if req.url.path.endswith("dead.xlsx"):
+            return httpx.Response(404)
+        if req.url.path.endswith(".xlsx"):
+            return httpx.Response(200, content=b"x")
+        return httpx.Response(200, text='<a href="/dead.xlsx">a</a><a href="/AFCD%20ok.xlsx">b</a>')
+
+    monkeypatch.setattr(di.httpx, "Client", lambda **k: real(transport=httpx.MockTransport(handler), **k))
+    assert {p.split("/")[-1] for p in di.fetch(str(tmp_path))} == {"AFCD ok.xlsx"}
