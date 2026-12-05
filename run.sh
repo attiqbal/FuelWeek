@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fuelweek helper: ./run.sh setup | data | test | live | api | app
+# Fuelweek helper: ./run.sh setup | data | test | live | api | app | e2e
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 PY="$ROOT/.venv/bin/python"
@@ -17,6 +17,15 @@ case "${1:-help}" in
     ;;
   test)
     (cd "$ROOT/backend" && "$PY" -m pytest -q)
+    (cd "$ROOT/mobile" && npm test --silent)
+    ;;
+  e2e)
+    # browser test of the Shop tab against a running API: ./run.sh api in another terminal first
+    API="${API_URL:-http://localhost:${PORT:-8000}}"
+    (cd "$ROOT/mobile" && EXPO_PUBLIC_API_URL="$API" npx expo export --platform web --output-dir dist >/dev/null \
+      && (python3 -m http.server 8081 --directory dist >/dev/null 2>&1 & echo $! > /tmp/fuelweek-web.pid) \
+      && sleep 1 && APP_URL=http://localhost:8081 API_URL="$API" node tests/e2e/shop.e2e.mjs; \
+      status=$?; kill "$(cat /tmp/fuelweek-web.pid)" 2>/dev/null; exit $status)
     ;;
   live)
     (cd "$ROOT/backend" && FUELWEEK_LIVE=1 "$PY" -m pytest -q tests/test_live.py -s)
@@ -28,6 +37,6 @@ case "${1:-help}" in
     (cd "$ROOT/mobile" && npx expo start)
     ;;
   *)
-    echo "usage: ./run.sh setup | data | test | live | api | app"
+    echo "usage: ./run.sh setup | data | test | live | api | app | e2e"
     ;;
 esac

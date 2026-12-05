@@ -43,6 +43,14 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   return data as T;
 }
 
+/** For endpoints that answer plain text (the list as a message). */
+export async function apiText(path: string): Promise<string> {
+  const res = await fetch(API_URL + path, { headers: token ? { 'X-Token': token } : {} });
+  const text = await res.text();
+  if (!res.ok) throw new ApiError(res.status, text);
+  return text;
+}
+
 export function isoDate(d: Date): string {
   const z = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
   return z.toISOString().slice(0, 10);

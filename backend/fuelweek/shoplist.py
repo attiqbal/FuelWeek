@@ -556,7 +556,8 @@ def estimate(s, h: Household, it: ListItem, prices=None) -> dict | None:
 
 
 def item_json(s, h: Household, it: ListItem, names: dict[int, str], prices) -> dict:
-    return {"id": it.id, "kind": it.kind, "ingredient": it.ingredient, "label": it.label,
+    label = it.label[:1].upper() + it.label[1:] if it.label else it.label
+    return {"id": it.id, "kind": it.kind, "ingredient": it.ingredient, "label": label,
             "text": line_text(it), "plan_text": it.text if it.kind == "plan" else None,
             "edited": bool(it.qty_override or it.extra or it.extra_texts),
             "aisle": it.user_aisle or it.aisle, "meals": it.meals or [], "note": it.note, "user_note": it.user_note,
