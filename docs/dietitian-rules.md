@@ -98,7 +98,7 @@ Prefer: "infused water: refreshing and helps you drink more", "a good source of 
 - Build meals from foods sold at Coles, Woolworths, Aldi and IGA. No brand names in plans.
 - Use seasonal fruit and veg (summer, December to February: mangoes, cherries, stone fruit, lychees, watermelon, berries, passionfruit, corn, zucchini). [APD]
 - On hot days (32°C or more), prefer cold, no-cook or light meals and water-rich foods, and remind users about food safety (keep perishables cold, under 2 hours out of the fridge).
-- **Freshness order:** plan the quickest-to-spoil foods (fish, prawns, salad leaves, berries, avocado) early in the week and sturdier foods (root veg, apples, citrus, eggs, frozen and canned foods) later. Fresh food that won't keep until it is eaten goes on a dated top-up shop. Raw meat and fish for later in the week: freeze on shopping day and thaw in the fridge overnight. [APD: food-safety review]
+- **Freshness:** the main shop is the day before the week starts. Fresh food that won't keep until it is eaten (salad leaves, berries, cooked prawns, avocado) goes on a dated top-up shop, bought no more than its keeping time ahead and grouped into as few trips as possible. Raw meat and fish for later in the week: freeze on shopping day and thaw in the fridge overnight. Never refreeze cooked prawns sold thawed. [APD: food-safety review]
 - **Leftovers:** cool and refrigerate within 2 hours, eat within 3 days. Cooked rice and pasta within 2 days, or freeze (NSW Food Authority).
 - **Shopping list:** one weekly list grouped by aisle, in as-bought amounts (rice dry, chicken raw, fruit with peel). These are shopping guides only; nutrient figures still come from AFCD.
 - Respect cultural and dietary choices (halal, vegetarian, vegan) and allergies. Allergy settings are hard filters, never suggestions.
@@ -128,4 +128,4 @@ Check every output:
 - Open Food Facts (barcode fallback only)
 - NSW Food Authority, Leftovers: https://www.foodauthority.nsw.gov.au/consumer/food-extra-care/leftovers
 - FSANZ, Food safety basics: https://www.foodstandards.gov.au/consumer/prevention-of-foodborne-illness/food-safety-basics
-- Community "dietitian" Claude skills were looked at but not used as sources: they are unreviewed and not Australian. Ideas (not numbers) taken on 5 Dec 2026 from MIT-licensed nativeName/nutrition-coach-skill (adjusted weight for protein, freshness order, no moralising, state assumptions) and cooklang/cooklang-skills (one merged shopping list by aisle). Their nutrient tables were not used.
+- Community "dietitian" Claude skills were looked at but not used as sources: they are unreviewed and not Australian. Ideas (not numbers) taken on 5 Dec 2026 from MIT-licensed nativeName/nutrition-coach-skill (adjusted weight for protein, shopping by how fast food spoils, no moralising, state assumptions) and cooklang/cooklang-skills (one merged shopping list by aisle). Their nutrient tables were not used.

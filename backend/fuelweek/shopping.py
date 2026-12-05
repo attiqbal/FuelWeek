@@ -3,8 +3,8 @@
 Idea adapted from two MIT-licensed community projects (no code or data copied):
 - cooklang/cooklang-skills: merge one ingredient across all recipes into one line and
   group the list by supermarket aisle.
-- nativeName/nutrition-coach-skill: plan the week as a "freshness ladder", so the
-  quickest-to-spoil foods are eaten first and nothing is thrown out.
+- nativeName/nutrition-coach-skill: shop by how fast food spoils, so fresh food is bought
+  close to when it is eaten and nothing is thrown out.
 
 Nothing here is a nutrient value. Nutrients still come only from AFCD (nutrition.py).
 The numbers below are shopping and storage guides:
@@ -39,6 +39,7 @@ class Shop:
     buy_as: str = ""  # how it is bought, when different from how it is eaten
     pack_g: float = 0  # grams (or mL) per pack/can/item
     pack_name: str = ""
+    per_use: bool = False  # count items per meal (one wrap per wrap meal), not from the total
     freezable: bool = False  # raw meat/fish: freeze on shopping day instead of a top-up shop
 
 
@@ -47,7 +48,7 @@ SHOP: dict[str, Shop] = {
     # grains
     "oats": S("Pantry", 0),
     "bread_wholemeal": S("Bakery", 7, pack_g=650, pack_name="loaf"),
-    "wrap": S("Bakery", 14, pack_g=65, pack_name="wrap"),  # AUSNUT regular pita/wrap about 66 g
+    "wrap": S("Bakery", 14, pack_g=65, pack_name="wrap", per_use=True),  # AUSNUT regular wrap ~66 g
     "rice_brown": S("Pantry", 0, 0.4, "dry"),
     "rice_white": S("Pantry", 0, 0.4, "dry"),
     "pasta": S("Pantry", 0, 0.45, "dry"),
@@ -131,13 +132,19 @@ def _shop_label(ing: str) -> str:
     return (INGREDIENTS[ing].label or ing).replace(", cooked", "").replace(", canned, drained", "")
 
 
-def _amount(ing: str, grams_eaten: float, sh: Shop | None = None) -> dict:
+PACK_SLACK = 0.15  # don't buy another whole can or bottle for the last 15% of one
+
+
+def _amount(ing: str, grams_eaten: float, sh: Shop | None = None, uses: list[float] | None = None) -> dict:
     sh = sh or SHOP[ing]
     buy = grams_eaten * sh.buy_factor
     unit = "mL" if ing == "milk" else "g"
     out = {"grams_eaten": round(grams_eaten), "buy_amount": int(math.ceil(buy / 10) * 10), "unit": unit}
     if sh.pack_g:
-        n = math.ceil(round(buy / sh.pack_g, 2))
+        if sh.per_use and uses:
+            n = sum(max(1, round(g * sh.buy_factor / sh.pack_g)) for g in uses)
+        else:
+            n = max(1, math.ceil(round(buy / sh.pack_g - PACK_SLACK, 2)))
         out["packs"] = n
         out["pack"] = sh.pack_name
         out["text"] = f"{n} x {sh.pack_name}" if not sh.pack_name.startswith(("egg", "wrap")) \
@@ -171,23 +178,36 @@ def shopping_list(plan: dict, first_day: str | None = None) -> dict:
                 uses.setdefault(it["ingredient"], []).append((age, it["grams"], m["name"], d["date"]))
                 afcd[it["ingredient"]] = it.get("afcd_name") or ""
 
+    # Each fresh use must be bought in a window: no earlier than `keeps` days before it is eaten,
+    # and by the day before. Pick the fewest top-up trips that cover every window (greedy
+    # interval stabbing), then buy each use on the latest trip in its window, so it's freshest.
+    def window(ing, age):
+        sh = _shop_for(ing, afcd[ing])
+        if sh.freezable or not sh.keeps_days or age <= sh.keeps_days:
+            return None  # main shop is fine
+        return (age - sh.keeps_days, age - 1)
+
+    need = sorted({w for ing, rows in uses.items() for r in rows if (w := window(ing, r[0]))},
+                  key=lambda w: w[1])
+    trips: list[int] = []
+    for lo, hi in need:
+        if not any(lo <= t <= hi for t in trips):
+            trips.append(hi)
+
     main: dict[str, list] = {a: [] for a in AISLES}
     topups: dict[int, list] = {}
     froze = False
     for ing, rows in sorted(uses.items(), key=lambda kv: (SHOP[kv[0]].keeps_days or 999, kv[0])):
         sh = _shop_for(ing, afcd[ing])
         label = _shop_label(ing)
-        if sh.freezable or not sh.keeps_days:
-            batches = {0: rows}
-        else:
-            # main shop covers what keeps; each later batch is bought the day before it's first needed
-            batches, bought = {}, 0
-            for r in sorted(rows):
-                if r[0] - bought > sh.keeps_days:
-                    bought = r[0] - 1
-                batches.setdefault(bought, []).append(r)
+        batches: dict[int, list] = {}
+        for r in rows:
+            w = window(ing, r[0])
+            bought = 0 if w is None else max(t for t in trips if w[0] <= t <= w[1])
+            batches.setdefault(bought, []).append(r)
         for bought, rs in sorted(batches.items()):
-            line = {"ingredient": ing, "label": label, "aisle": sh.aisle, **_amount(ing, sum(r[1] for r in rs), sh),
+            line = {"ingredient": ing, "label": label, "aisle": sh.aisle,
+                    **_amount(ing, sum(r[1] for r in rs), sh, [r[1] for r in rs]),
                     "keeps_days": sh.keeps_days or None, "last_used": max(r[3] for r in rs),
                     "meals": sorted({r[2] for r in rs})}
             if bought == 0:
@@ -208,10 +228,3 @@ def shopping_list(plan: dict, first_day: str | None = None) -> dict:
     return {"shop_date": shop.isoformat(), "first_day": first.isoformat(),
             "main": [{"aisle": a, "items": main[a]} for a in AISLES if main[a]],
             "top_ups": top_list, "notes": notes}
-
-
-def freshness_penalty(recipe_items, day_index: int) -> int:
-    """Number of ingredients in a recipe that won't keep from the main shop (the day before the
-    plan's first day) to day_index (0 = first day). Raw meat and fish don't count: they can be
-    frozen on shopping day."""
-    return sum(1 for ing, _ in recipe_items if not SHOP[ing].freezable and out_of_date(ing, day_index + 1))

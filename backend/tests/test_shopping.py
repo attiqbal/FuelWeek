@@ -75,10 +75,13 @@ def test_dried_legumes_when_afcd_food_is_not_canned():
     assert line["text"] == "about 80 g dried" and "packs" not in line
 
 
-def test_wraps_counted_at_a_real_wrap_weight():
-    plan = {"days": [{"date": "2026-12-07", "meals": [{"name": "w", "items": [{"ingredient": "wrap", "grams": 70}]},
-                                                      {"name": "w2", "items": [{"ingredient": "wrap", "grams": 65}]}]}]}
-    assert shopping_list(plan)["main"][0]["items"][0]["text"] == "3 wraps"  # 135 g / 65 g, rounded up
+def test_one_wrap_per_wrap_meal_and_no_extra_can_for_a_little_more():
+    plan = {"days": [{"date": "2026-12-07", "meals": [{"name": "w", "items": [{"ingredient": "wrap", "grams": 75}]},
+                                                      {"name": "w2", "items": [{"ingredient": "wrap", "grams": 65}]},
+                                                      {"name": "t", "items": [{"ingredient": "tuna_canned", "grams": 145}]}]}]}
+    lines = {it["ingredient"]: it for a in shopping_list(plan)["main"] for it in a["items"]}
+    assert lines["wrap"]["text"] == "2 wraps"
+    assert lines["tuna_canned"]["text"] == "1 x 185 g can"  # 145 g drained is within 15% of one can
 
 
 def test_late_week_fish_is_frozen_not_topped_up():
@@ -88,23 +91,26 @@ def test_late_week_fish_is_frozen_not_topped_up():
     shop = shopping_list(plan)
     main = {it["ingredient"]: it for a in shop["main"] for it in a["items"]}
     assert main["salmon"]["grams_eaten"] == 840 and "Freeze" in main["salmon"]["note"]
-    # spinach keeps 3 days from the Sunday shop (Mon-Wed); cooked prawns 2 days and are never refrozen
+    # cooked prawns keep 2 days and are never refrozen, so they set 3 trips (Tue, Thu, Sat);
+    # spinach (3 days) shares those trips instead of adding its own
     tops = {(t["date"], it["ingredient"]): it["grams_eaten"] for t in shop["top_ups"] for it in t["items"]}
     assert tops == {("2026-12-08", "prawns"): 100, ("2026-12-10", "prawns"): 100, ("2026-12-12", "prawns"): 50,
-                    ("2026-12-09", "spinach"): 180, ("2026-12-12", "spinach"): 60}
+                    ("2026-12-08", "spinach"): 60, ("2026-12-10", "spinach"): 120, ("2026-12-12", "spinach"): 60}
     assert main["prawns"]["grams_eaten"] == 100 and "note" not in main["prawns"]
 
 
-def _late_uses(plan):
-    return sum(1 for i, d in enumerate(plan["days"]) for m in d["meals"] for it in m["items"]
-               if not SHOP[it["ingredient"]].freezable and out_of_date(it["ingredient"], i + 1))
+def test_top_ups_use_the_fewest_trips(session):
+    plan = generate_week(session, PROFILE, MON, fake_forecast(MON))
+    shop = plan["shopping"]
+    # a 7-day week with 2- to 5-day foods never needs more than 2 top-up trips
+    assert len(shop["top_ups"]) <= 2, [t["date"] for t in shop["top_ups"]]
 
 
-def test_planner_puts_delicate_food_early(session, monkeypatch):
-    import fuelweek.planner as pl
-    prof = {**PROFILE, "goal": "maintain"}
-    with_ladder = pl.generate_week(session, prof, MON, fake_forecast(MON))
-    monkeypatch.setattr(pl, "FRESHNESS_WEIGHT", 0.0)
-    without = pl.generate_week(session, prof, MON, fake_forecast(MON))
-    assert _late_uses(with_ladder) < _late_uses(without) * 0.7
-    assert [c for c in with_ladder["checks"] if not c["ok"]] == []
+def test_shared_trips_for_different_foods():
+    days = []
+    for i, ing in enumerate(["salmon", "spinach", "spinach", "strawberry", "strawberry", "mango", "avocado"]):
+        days.append({"date": f"2026-12-{7 + i:02d}", "meals": [{"name": f"m{i}", "items": [{"ingredient": ing, "grams": 100}]}]})
+    shop = shopping_list({"days": days})
+    # strawberries Thu/Fri (keep 3), mango Sat (4), avocado Sun (4) fit in one trip
+    assert len(shop["top_ups"]) == 1
+    assert {it["ingredient"] for it in shop["top_ups"][0]["items"]} == {"strawberry", "mango", "avocado"}
