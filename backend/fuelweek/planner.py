@@ -60,7 +60,7 @@ class _Base:
         return self.cache[r.id]
 
 
-FRESHNESS_WEIGHT = 0.75  # per ingredient that won't keep from the main shop to this day
+FRESHNESS_WEIGHT = 0.5  # per ingredient that won't keep from the main shop to this day
 
 
 def _day_score(meals, base, tgt, budget_kcal, uses, day_index=0) -> tuple[float, float]:
