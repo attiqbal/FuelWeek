@@ -111,6 +111,27 @@ DRY_IF_NOT_CANNED = {
 }
 
 
+# What to type into a supermarket search box. Most labels work as they are; these don't.
+SEARCH = {
+    "rice_brown": "brown rice", "rice_white": "white rice", "pasta": "pasta", "quinoa": "quinoa",
+    "bread_wholemeal": "wholemeal bread", "wrap": "wholemeal wraps", "tomato_canned": "diced tomatoes no added salt",
+    "corn": "frozen corn kernels", "mixed_veg": "frozen mixed vegetables", "peas": "frozen peas",
+    "chicken": "chicken breast fillets", "beef_lean": "lean beef steak", "beef_mince": "lean beef mince",
+    "salmon": "salmon fillets", "tuna_canned": "tuna in springwater", "prawns": "cooked prawns",
+    "chickpeas": "chickpeas", "lentils": "lentils", "milk": "reduced fat milk", "yoghurt": "natural greek yoghurt",
+    "cheese": "light cheddar cheese", "spinach": "baby spinach", "egg": "free range eggs",
+}
+
+
+def search_term(ing: str, sh: Shop | None = None) -> str:
+    if ing in SEARCH:
+        term = SEARCH[ing]
+        if sh is not None and sh.buy_as == "dried" and ing in DRY_IF_NOT_CANNED:
+            term = f"dried {term}"
+        return term
+    return _shop_label(ing)
+
+
 def keeps_days(ingredient: str) -> int:
     return SHOP[ingredient].keeps_days
 
@@ -155,13 +176,51 @@ def _amount(ing: str, grams_eaten: float, sh: Shop | None = None, uses: list[flo
     return out
 
 
-def shopping_list(plan: dict, first_day: str | None = None) -> dict:
+def _use_pantry(ing: str, sh: Shop, rows: list, have: list[dict], used: list[dict]) -> list:
+    """Take food the household already has (pantry, leftovers) off the rows it covers, earliest
+    use first. A pantry entry only counts for meals eaten between its from and until dates
+    (leftovers count from the week after they were bought, and not after they spoil).
+    Amounts in `have` are as-bought (g or mL); counted foods (eggs, wraps) use pack_g per item."""
+    stock = [h for h in have if h["ingredient"] == ing and h["amount"] > 0]
+    if not stock:
+        return rows
+    left = {id(h): h["amount"] for h in stock}
+    out = []
+    for r in sorted(rows, key=lambda r: r[3]):
+        age, grams, meal, day = r
+        need = grams * sh.buy_factor  # as bought
+        if sh.per_use:  # whole items only: a wrap meal needs whole wraps
+            need = max(1, round(need / sh.pack_g)) * sh.pack_g
+        for h in stock:
+            if left[id(h)] <= 0 or (h.get("from") and day < h["from"]) or (h.get("until") and day > h["until"]):
+                continue
+            take = min(left[id(h)], need)
+            if sh.per_use:
+                take = math.floor(take / sh.pack_g + 1e-9) * sh.pack_g
+            if take <= 0:
+                continue
+            left[id(h)] -= take
+            need -= take
+            used.append({"id": h.get("id"), "ingredient": ing, "amount": round(take, 1)})
+            if need <= 1e-6:
+                break
+        if need > 1e-6:
+            out.append((age, need / sh.buy_factor, meal, day))
+    return out
+
+
+def shopping_list(plan: dict, first_day: str | None = None, have: list[dict] | None = None,
+                  staples: set[str] | frozenset[str] = frozenset()) -> dict:
     """Shopping list for a weekly plan.
 
     One main shop the day before the first planned day (so day-1 breakfast and overnight oats
     are covered). Fresh food that won't keep until it is eaten goes on dated top-up shops, each
     the day before it is first needed. Raw meat and fish for later in the week: freeze on
     shopping day instead.
+
+    have: food already in the house [{id, ingredient, amount (as bought), from, until}];
+    it comes off the list first. staples: ingredients the household always keeps (olive oil);
+    they are left off and listed under "staples" so nothing is silently dropped.
     """
     days = plan["days"]
     first = date.fromisoformat(first_day or days[0]["date"])
@@ -177,6 +236,18 @@ def shopping_list(plan: dict, first_day: str | None = None) -> dict:
             for it in m["items"]:
                 uses.setdefault(it["ingredient"], []).append((age, it["grams"], m["name"], d["date"]))
                 afcd[it["ingredient"]] = it.get("afcd_name") or ""
+
+    staple_rows = {ing: uses.pop(ing) for ing in list(uses) if ing in staples}
+    used: list[dict] = []
+    covered: dict[str, float] = {}
+    for ing in list(uses):
+        before = sum(r[1] for r in uses[ing])
+        uses[ing] = _use_pantry(ing, _shop_for(ing, afcd[ing]), uses[ing], have or [], used)
+        if not uses[ing]:
+            del uses[ing]
+        after = sum(r[1] for r in uses.get(ing, []))
+        if before - after > 0.5:
+            covered[ing] = round(before - after)
 
     # Each fresh use must be bought in a window: no earlier than `keeps` days before it is eaten,
     # and by the day before. Pick the fewest top-up trips that cover every window (greedy
@@ -206,10 +277,14 @@ def shopping_list(plan: dict, first_day: str | None = None) -> dict:
             bought = 0 if w is None else max(t for t in trips if w[0] <= t <= w[1])
             batches.setdefault(bought, []).append(r)
         for bought, rs in sorted(batches.items()):
-            line = {"ingredient": ing, "label": label, "aisle": sh.aisle,
+            line = {"ingredient": ing, "label": label, "aisle": sh.aisle, "search": search_term(ing, sh),
+                    "buy_factor": sh.buy_factor, "buy_as": sh.buy_as,
                     **_amount(ing, sum(r[1] for r in rs), sh, [r[1] for r in rs]),
                     "keeps_days": sh.keeps_days or None, "last_used": max(r[3] for r in rs),
                     "meals": sorted({r[2] for r in rs})}
+            if covered.get(ing) and not any(l["ingredient"] == ing for l in main[sh.aisle]) \
+                    and not any(l["ingredient"] == ing for t in topups.values() for l in t):
+                line["from_pantry_g"] = covered[ing]  # grams as eaten, already in the house
             if bought == 0:
                 if sh.freezable and any(out_of_date(ing, r[0]) for r in rs):
                     line["note"] = "Freeze what you won't eat in the next 2 days; thaw in the fridge overnight."
@@ -225,6 +300,10 @@ def shopping_list(plan: dict, first_day: str | None = None) -> dict:
         notes.append(THAW_NOTE)
     notes.append("Amounts for cooked, peeled or shelled foods are approximate as-bought weights. "
                  "Nutrients in your plan are worked out from AFCD, not from this list.")
+    pantry_only = [{"ingredient": ing, "label": _shop_label(ing), "grams_eaten": g}
+                   for ing, g in sorted(covered.items())]
     return {"shop_date": shop.isoformat(), "first_day": first.isoformat(),
             "main": [{"aisle": a, "items": main[a]} for a in AISLES if main[a]],
-            "top_ups": top_list, "notes": notes}
+            "top_ups": top_list, "notes": notes, "pantry_used": used, "from_pantry": pantry_only,
+            "staples": [{"ingredient": ing, "label": _shop_label(ing),
+                         "meals": sorted({r[2] for r in rows})} for ing, rows in sorted(staple_rows.items())]}

@@ -13,6 +13,7 @@ Accredited Practising Dietitian (APD)**.
 | `backend/fuelweek/rules.py` | Dietitian rules: Mifflin-St Jeor, deficit, floors, protein, NRV fluids, ADG serves, referral, banned words | `dietitian-rules/SKILL.md` |
 | `backend/fuelweek/planner.py` | Weekly plan search (hill-climbing over meal combinations), mid-week re-planning, rule checks | |
 | `backend/fuelweek/shopping.py` | Weekly shopping list: merged by ingredient, grouped by aisle, as-bought amounts, top-up shops for food that won't keep, grouped into the fewest trips | Ideas from MIT-licensed cooklang-skills and nutrition-coach-skill (no code or data copied) |
+| `backend/fuelweek/shoplist.py` | The household list people use: saved ticks, own items merged with plan items (units converted), pantry and staples, leftovers from bigger packs, prices you paid, store search links, text export, share link, offline-safe op log. See [docs/shopping-list.md](docs/shopping-list.md) | |
 | `backend/fuelweek/barcode.py` | Barcode lookup: label first, Open Food Facts as unverified fallback | `openfoodfacts` Python SDK |
 | `backend/fuelweek/weather.py` | 16-day forecast and geocoding | Open-Meteo (no key) |
 | `backend/fuelweek/api.py` | HTTP API: users, tracking, barcode, nudges, plans and shopping list (Plus) | FastAPI, SQLAlchemy, SQLite (Postgres via `DATABASE_URL`) |
@@ -24,7 +25,7 @@ Needs Python 3.10+ and Node 20+.
 
 ```bash
 ./run.sh setup      # venv, pip install, npm install, download + import FSANZ data
-./run.sh test       # unit tests; ./run.sh live runs the live FSANZ / Open Food Facts / Open-Meteo checks
+./run.sh test       # backend + app unit tests; ./run.sh live runs the live FSANZ / Open Food Facts / Open-Meteo checks
 ./run.sh api        # API on http://0.0.0.0:8000 (docs at /docs)
 ./run.sh app        # Expo: press w for web, or scan the QR code with Expo Go on your phone
 ```

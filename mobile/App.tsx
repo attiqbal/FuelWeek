@@ -4,11 +4,12 @@ import { Pressable, SafeAreaView, Text, View } from 'react-native';
 import { api, API_URL, loadToken, saveToken } from './src/api';
 import Plan from './src/screens/Plan';
 import Setup from './src/screens/Setup';
+import Shop from './src/screens/Shop';
 import Today from './src/screens/Today';
 import Track from './src/screens/Track';
 import { Btn, C, Card, Loading, Sub } from './src/ui';
 
-type Tab = 'today' | 'plan' | 'track' | 'me';
+type Tab = 'today' | 'plan' | 'shop' | 'track' | 'me';
 
 export default function App() {
   const [ready, setReady] = useState(false);
@@ -29,7 +30,7 @@ export default function App() {
       <View style={{ flex: 1 }}>
         {!token ? (
           <Setup onDone={() => loadToken().then(setToken)} />
-        ) : tab === 'today' ? <Today /> : tab === 'plan' ? <Plan /> : tab === 'track' ? <Track /> : (
+        ) : tab === 'today' ? <Today /> : tab === 'plan' ? <Plan onShop={() => setTab('shop')} /> : tab === 'shop' ? <Shop /> : tab === 'track' ? <Track /> : (
           me ? (
             <View style={{ padding: 16 }}>
               <Card>
@@ -47,7 +48,7 @@ export default function App() {
       </View>
       {token && (
         <View style={{ flexDirection: 'row', borderTopWidth: 1, borderColor: C.line, backgroundColor: '#fff' }}>
-          {(['today', 'plan', 'track', 'me'] as Tab[]).map((t) => (
+          {(['today', 'plan', 'shop', 'track', 'me'] as Tab[]).map((t) => (
             <Pressable key={t} testID={`tab-${t}`} accessibilityRole="tab" onPress={() => setTab(t)} style={{ flex: 1, padding: 14, alignItems: 'center' }}>
               <Text style={{ color: tab === t ? C.green : C.sub, fontWeight: tab === t ? '700' : '400' }}>{t === 'me' ? 'Profile' : t[0].toUpperCase() + t.slice(1)}</Text>
             </Pressable>
